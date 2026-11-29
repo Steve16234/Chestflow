@@ -90,7 +90,7 @@ bool ClangeMeMod::registerUi() {
     if (!mModuleRegistered.exchange(true)) {
         pl::modmenu::ModuleInfo module;
         module.moduleId = "chest_sorter.module";
-        module.displayName = "Chest Sorter";
+        module.displayName = "Chestflow";
         module.description = "Sort nearby containers into the open chest.";
         module.modId = self.getId();
         module.defaultEnabled = true;

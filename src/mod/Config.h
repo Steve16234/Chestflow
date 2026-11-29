@@ -36,7 +36,7 @@ nlohmann::json makeConfigSchemaJson();
 } // namespace clange_me
 
 template <> struct pl::config::Schema<clange_me::ModConfig> {
-    static constexpr std::string_view title = "Chest Sorter Config";
+    static constexpr std::string_view title = "Chestflow Config";
     static constexpr std::string_view description =
         "Overlay button and game-adapter settings for nearby chest sorting.";
 

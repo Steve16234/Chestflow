@@ -1,6 +1,6 @@
-# Chest Sorter for LeviLauncher (Android)
+# Chestflow for LeviLauncher (Android)
 
-基于 LeviLauncher Android Mod Template 的跨箱整理 Mod 骨架。
+基于 LeviLauncher Android Mod Template 的跨箱整理 Mod（内部 ID `chest_sorter`）。
 
 ## 当前实现状态
 
