@@ -21,7 +21,7 @@
 
 #include <nlohmann/json.hpp>
 
-namespace chest_sorter::core {
+namespace chestflow::core {
 
 // ordered_json keeps rules.json key order stable when it is written back out,
 // and keeps every translation unit on a single JSON type (the SDK config API
@@ -691,4 +691,4 @@ inline Plan buildPlan(const ContainerSnapshot &current,
 Json loadRulesFile(const std::filesystem::path &path, std::string &error);
 std::string saveRulesFile(const std::filesystem::path &path, const Json &rules);
 
-} // namespace chest_sorter::core
+} // namespace chestflow::core

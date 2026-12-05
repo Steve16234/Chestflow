@@ -21,7 +21,7 @@
 #include <string_view>
 #include <utility>
 
-namespace chest_sorter {
+namespace chestflow {
 
 class FileLogger {
 public:
@@ -127,4 +127,4 @@ private:
     bool mEnabled = false;
 };
 
-} // namespace chest_sorter
+} // namespace chestflow

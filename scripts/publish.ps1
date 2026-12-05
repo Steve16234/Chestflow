@@ -83,7 +83,7 @@ try {
         & $git add -A
 
         if (-not $Message) {
-            $Message = "chore: sync chest_sorter work tree"
+            $Message = "chore: sync chestflow work tree"
         }
         & $git commit -m $Message
         if ($LASTEXITCODE -ne 0) {

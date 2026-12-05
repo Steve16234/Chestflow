@@ -8,7 +8,7 @@
 # this file stays standalone so the tests can be built without the Android
 # toolchain and without fetching the preloader SDK.
 cmake_minimum_required(VERSION 3.22)
-project(chest_sorter_core_tests LANGUAGES CXX)
+project(chestflow_core_tests LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,7 +22,7 @@ set(LEVI_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../src" CACHE PATH "Repository src
 
 add_executable(core_test
     test_main.cpp
-    "${LEVI_SRC_DIR}/core/ChestSorterCore.cpp"
+    "${LEVI_SRC_DIR}/core/ChestflowCore.cpp"
 )
 target_include_directories(core_test PRIVATE "${LEVI_SRC_DIR}")
 target_link_libraries(core_test PRIVATE nlohmann_json::nlohmann_json)

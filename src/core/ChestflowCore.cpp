@@ -1,9 +1,9 @@
-#include "core/ChestSorterCore.h"
+#include "core/ChestflowCore.h"
 
 #include <fstream>
 #include <sstream>
 
-namespace chest_sorter::core {
+namespace chestflow::core {
 namespace {
 
 bool readText(const std::filesystem::path &path, std::string &out) {
@@ -82,4 +82,4 @@ std::string saveRulesFile(const std::filesystem::path &path, const Json &rules) 
     return {};
 }
 
-} // namespace chest_sorter::core
+} // namespace chestflow::core

@@ -16,8 +16,8 @@ struct ModConfig {
     bool dryRun = false;
 
     std::string buttonLabel = "Chest Sort";
-    std::string buttonId = "chest_sorter.sort";
-    std::string moduleId = "chest_sorter.module";
+    std::string buttonId = "chestflow.sort";
+    std::string moduleId = "chestflow.module";
 
     float radius = 6.0f;
     bool includeBarrels = false;

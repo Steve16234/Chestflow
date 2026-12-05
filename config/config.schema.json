@@ -27,13 +27,13 @@
         },
         "buttonId": {
             "type": "string",
-            "default": "chest_sorter.sort",
+            "default": "chestflow.sort",
             "title": "Button ID",
             "description": "Unique Mod Menu button id."
         },
         "moduleId": {
             "type": "string",
-            "default": "chest_sorter.module",
+            "default": "chestflow.module",
             "title": "Module ID",
             "description": "Unique Mod Menu module id."
         },

@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
-#include "core/ChestSorterCore.h"
+#include "core/ChestflowCore.h"
 
-namespace chest_sorter {
+namespace chestflow {
 
 class GameBridge {
 public:
@@ -49,4 +49,4 @@ public:
     }
 };
 
-} // namespace chest_sorter
+} // namespace chestflow

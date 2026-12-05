@@ -1,7 +1,7 @@
 // Host-side tests for the pure sorting core. No SDK, no Android, no network:
 //   cmake -S . -B build-tests -DLEVI_BUILD_TESTS=ON
 //   cmake --build build-tests && ctest --test-dir build-tests -V
-#include "core/ChestSorterCore.h"
+#include "core/ChestflowCore.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -26,7 +26,7 @@ void report(bool ok, const char *expr, int line, const std::string &detail = {})
 #define CHECK(expr) report((expr), #expr, __LINE__)
 #define CHECK_EQ(actual, expected) report((actual) == (expected), #actual " == " #expected, __LINE__)
 
-using namespace chest_sorter::core;
+using namespace chestflow::core;
 
 ItemStack makeItem(std::string id, int count, int slot, std::string color = {},
                    std::string display = {}, int maxStack = 64) {
@@ -385,7 +385,7 @@ void testValidate() {
 
 void testRulesFileRoundTrip() {
     namespace fs = std::filesystem;
-    const auto dir = fs::temp_directory_path() / "chest_sorter_core_test";
+    const auto dir = fs::temp_directory_path() / "chestflow_core_test";
     std::error_code ec;
     fs::remove_all(dir, ec);
     const auto path = dir / "rules.json";

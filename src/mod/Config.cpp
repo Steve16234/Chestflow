@@ -1,6 +1,6 @@
 #include "mod/Config.h"
 
-#include "core/ChestSorterCore.h"
+#include "core/ChestflowCore.h"
 
 namespace clange_me {
 

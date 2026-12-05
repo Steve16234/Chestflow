@@ -10,7 +10,7 @@
 
 #include "util/FileLogger.h"
 
-namespace chest_sorter::probe {
+namespace chestflow::probe {
 namespace {
 
 // Writes to both logcat and the mod's log file. Initialised by enable() with
@@ -343,4 +343,4 @@ CapturedRequest lastRequest() {
 
 uintptr_t sendProbeAddress() { return gSend.address.load(); }
 
-} // namespace chest_sorter::probe
+} // namespace chestflow::probe

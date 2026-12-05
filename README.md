@@ -1,6 +1,6 @@
 # Chestflow for LeviLauncher (Android)
 
-基于 LeviLauncher Android Mod Template 的箱子整理 Mod（内部 ID `chest_sorter`）。
+基于 LeviLauncher Android Mod Template 的箱子整理 Mod（内部 ID `chestflow`）。
 目标版本 `1.26.*`，构建产物为 `.levipack`。
 
 ## 当前状态
@@ -36,7 +36,7 @@ _research/              preloader-android 0.2.2 公开头文件与源码快照
 ## 构建
 
 CI（推荐，无需本地工具链）：推送后 GitHub Actions 的 `Build` workflow 产出
-`chest_sorter-<version>-<abi>.levipack`，在 run 的 Artifacts 里下载。
+`chestflow-<version>-<abi>.levipack`，在 run 的 Artifacts 里下载。
 
 本地构建：
 

@@ -16,8 +16,8 @@ namespace {
 // Written to rules.json when the file is missing or unparseable. Deliberately
 // conservative: merge into the open chest, no rules, so a first run can never
 // move anything the player did not ask for.
-chest_sorter::core::Json defaultRulesJson() {
-    chest_sorter::core::Json rules = chest_sorter::core::Json::object();
+chestflow::core::Json defaultRulesJson() {
+    chestflow::core::Json rules = chestflow::core::Json::object();
     rules["strategy"] = "merge_into_current";
     rules["source_mode"] = "all_nearby";
     rules["destination_mode"] = "current_only";
@@ -27,15 +27,15 @@ chest_sorter::core::Json defaultRulesJson() {
     rules["respect_whitelist"] = true;
     rules["max_moves"] = 200;
     rules["sort_keys"] = {"item_id"};
-    rules["rules"] = chest_sorter::core::Json::array();
+    rules["rules"] = chestflow::core::Json::array();
     return rules;
 }
 
 // Every line goes to logcat AND to a file inside the mod's storage directory,
 // so logs can be read without adb. Initialised in load() once the data dir is
 // known. The probe shares the same file.
-chest_sorter::FileLogger &modLog() {
-    static chest_sorter::FileLogger logger;
+chestflow::FileLogger &modLog() {
+    static chestflow::FileLogger logger;
     return logger;
 }
 
@@ -67,7 +67,7 @@ bool ClangeMeMod::load() {
     // lines go to logcat only, so init failures above are still visible there.
     const auto logFile = self.getDataDir() / "chestflow.log";
     modLog().init(self.getName().empty() ? "Chestflow" : self.getName(), logFile);
-    chest_sorter::probe::initLogFile(logFile);
+    chestflow::probe::initLogFile(logFile);
     modLog().info("Log file: {}", logFile.string());
 
     mConfigFile.emplace();
@@ -98,12 +98,12 @@ bool ClangeMeMod::enable() {
         // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
         const auto dumpPath = self.getDataDir() /
                               (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
-        if (!chest_sorter::probe::installSendProbe(dumpPath)) {
+        if (!chestflow::probe::installSendProbe(dumpPath)) {
             modLog().warn("Send probe could not be installed");
         }
         // The response probe tells us whether the local server accepted a
         // request, which is the acceptance criterion for the move path.
-        if (!chest_sorter::probe::installResponseProbe(dumpPath)) {
+        if (!chestflow::probe::installResponseProbe(dumpPath)) {
             modLog().warn("Response probe could not be installed");
         }
     }
@@ -113,14 +113,14 @@ bool ClangeMeMod::enable() {
 bool ClangeMeMod::disable() {
     modLog().debug("Disabling chest sorter...");
     unregisterUi();
-    chest_sorter::probe::removeAll();
+    chestflow::probe::removeAll();
     return true;
 }
 
 bool ClangeMeMod::unload() {
     modLog().debug("Unloading chest sorter...");
     unregisterUi();
-    chest_sorter::probe::removeAll();
+    chestflow::probe::removeAll();
     mConfigFile.reset();
     return true;
 }
@@ -138,7 +138,7 @@ bool ClangeMeMod::registerUi() {
 
     if (!mModuleRegistered.exchange(true)) {
         pl::modmenu::ModuleInfo module;
-        module.moduleId = "chest_sorter.module";
+        module.moduleId = "chestflow.module";
         module.displayName = "Chestflow";
         module.description = "Sort nearby containers into the open chest.";
         module.modId = self.getId();
@@ -154,8 +154,8 @@ bool ClangeMeMod::registerUi() {
 
     if (!mButtonRegistered.exchange(true)) {
         pl::modmenu::ButtonInfo button;
-        button.buttonId = mConfig.buttonId.empty() ? "chest_sorter.sort" : mConfig.buttonId;
-        button.moduleId = "chest_sorter.module";
+        button.buttonId = mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId;
+        button.moduleId = "chestflow.module";
         button.displayName = "Sort Nearby Chests";
         button.modId = self.getId();
         button.label = mConfig.buttonLabel.empty() ? "Sort" : mConfig.buttonLabel;
@@ -180,10 +180,10 @@ bool ClangeMeMod::registerUi() {
 void ClangeMeMod::unregisterUi() {
     std::lock_guard<std::mutex> lock(mUiMutex);
     if (mButtonRegistered.exchange(false)) {
-        pl::modmenu::unregisterButton(mConfig.buttonId.empty() ? "chest_sorter.sort" : mConfig.buttonId);
+        pl::modmenu::unregisterButton(mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId);
     }
     if (mModuleRegistered.exchange(false)) {
-        pl::modmenu::unregisterModule("chest_sorter.module");
+        pl::modmenu::unregisterModule("chestflow.module");
     }
 }
 
@@ -196,12 +196,12 @@ void ClangeMeMod::refreshButtonVisibility() {
         return;
     }
     std::lock_guard<std::mutex> lock(mUiMutex);
-    const std::string buttonId = mConfig.buttonId.empty() ? "chest_sorter.sort" : mConfig.buttonId;
+    const std::string buttonId = mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId;
     pl::modmenu::unregisterButton(buttonId);
 
     pl::modmenu::ButtonInfo button;
     button.buttonId = buttonId;
-    button.moduleId = "chest_sorter.module";
+    button.moduleId = "chestflow.module";
     button.displayName = "Sort Nearby Chests";
     button.modId = getSelf().getId();
     button.label = mConfig.buttonLabel.empty() ? "Sort" : mConfig.buttonLabel;
@@ -219,15 +219,15 @@ void ClangeMeMod::refreshButtonVisibility() {
 void ClangeMeMod::reloadSettings() {
     std::lock_guard<std::mutex> lock(mSettingsMutex);
 
-    chest_sorter::core::Json rules;
+    chestflow::core::Json rules;
     if (mConfig.useRulesFile) {
         const auto path = getSelf().getConfigDir() / mConfig.rulesFileName;
         std::string error;
-        rules = chest_sorter::core::loadRulesFile(path, error);
+        rules = chestflow::core::loadRulesFile(path, error);
         if (!error.empty()) {
             modLog().warn("{}", error);
             rules = defaultRulesJson();
-            if (const auto saveError = chest_sorter::core::saveRulesFile(path, rules);
+            if (const auto saveError = chestflow::core::saveRulesFile(path, rules);
                 !saveError.empty()) {
                 modLog().warn("{}", saveError);
             }
@@ -243,10 +243,10 @@ void ClangeMeMod::reloadSettings() {
     rules["include_barrels"] = mConfig.includeBarrels;
     rules["include_shulker_boxes"] = mConfig.includeShulkerBoxes;
     rules["respect_whitelist"] = mConfig.respectWhitelist;
-    mSettings = chest_sorter::core::settingsFromJson(rules);
+    mSettings = chestflow::core::settingsFromJson(rules);
     mSettings.maxMoves = std::min(mSettings.maxMoves, std::max(0, mConfig.maxMovesPerClick));
 
-    for (const auto &problem : chest_sorter::core::validateSettings(mSettings)) {
+    for (const auto &problem : chestflow::core::validateSettings(mSettings)) {
         modLog().warn("Rules: {}", problem);
     }
 }
@@ -268,27 +268,27 @@ void ClangeMeMod::runSort() {
         return;
     }
 
-    chest_sorter::core::SortSettings settings;
+    chestflow::core::SortSettings settings;
     {
         std::lock_guard<std::mutex> lock(mSettingsMutex);
         settings = mSettings;
     }
 
-    chest_sorter::core::ContainerSnapshot current;
+    chestflow::core::ContainerSnapshot current;
     std::string error;
     if (!mGameBridge->getOpenContainer(current, error)) {
         modLog().warn("Cannot read open container: {}", error);
         return;
     }
 
-    std::vector<chest_sorter::core::ContainerSnapshot> nearby;
+    std::vector<chestflow::core::ContainerSnapshot> nearby;
     if (!mGameBridge->scanNearbyContainers(settings.radius, settings.includeBarrels,
                                            settings.includeShulkerBoxes, nearby, error)) {
         modLog().warn("Cannot scan nearby containers: {}", error);
         return;
     }
 
-    const auto plan = chest_sorter::core::buildPlan(current, nearby, settings);
+    const auto plan = chestflow::core::buildPlan(current, nearby, settings);
     modLog().info("{}", plan.summary);
     for (const auto &warning : plan.warnings) {
         modLog().warn("{}", warning);

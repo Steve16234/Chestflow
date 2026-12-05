@@ -5,7 +5,7 @@
 #include <optional>
 #include <string>
 
-#include "core/ChestSorterCore.h"
+#include "core/ChestflowCore.h"
 #include "game/GameBridge.h"
 #include "mod/Config.h"
 
@@ -22,7 +22,7 @@ public:
     [[nodiscard]] ll::mod::NativeMod &getSelf() const { return mSelf; }
 
     // Install a real Minecraft adapter. Passing nullptr restores the stub.
-    void setGameBridge(chest_sorter::GameBridge *bridge) {
+    void setGameBridge(chestflow::GameBridge *bridge) {
         mGameBridge = bridge ? bridge : &mStubBridge;
     }
 
@@ -48,9 +48,9 @@ private:
     ModConfig mConfig;
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
 
-    chest_sorter::StubGameBridge mStubBridge;
-    chest_sorter::GameBridge *mGameBridge = &mStubBridge;
-    chest_sorter::core::SortSettings mSettings;
+    chestflow::StubGameBridge mStubBridge;
+    chestflow::GameBridge *mGameBridge = &mStubBridge;
+    chestflow::core::SortSettings mSettings;
 
     std::mutex mUiMutex;
     std::mutex mSettingsMutex;

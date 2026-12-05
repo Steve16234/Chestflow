@@ -18,7 +18,7 @@
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
 
-namespace chest_sorter::probe {
+namespace chestflow::probe {
 
 // Prologue of the sender in 1.26.66.1 arm64 (see docs/IDA_REQUEST.txt).
 inline constexpr const char *kSendSignature =
@@ -69,4 +69,4 @@ CapturedRequest lastRequest();
 // Address the send probe resolved to (0 when unresolved) - handy in logs.
 uintptr_t sendProbeAddress();
 
-} // namespace chest_sorter::probe
+} // namespace chestflow::probe
