@@ -4,33 +4,18 @@
 
 namespace clange_me {
 
-nlohmann::json makeDefaultConfigJson() {
-    auto json = pl::config::defaultJson(ModConfig{});
-    json["rules"] = chest_sorter::core::Json{
-        {"strategy", "merge_into_current"},
-        {"source_mode", "all_nearby"},
-        {"destination_mode", "current_only"},
-        {"include_current_container", true},
-        {"sort_keys", chest_sorter::core::Json::array({"item_id"})},
-        {"rules", chest_sorter::core::Json::array()},
-    };
-    return json;
+// config.json is generated from the reflected struct (see Config.h) so it can
+// never drift from the fields the mod actually reads. Sorting rules live in
+// their own file (rules.json, see core::loadRulesFile) and are intentionally
+// not duplicated here: extra keys would be dropped on the next rewrite.
+nlohmann::ordered_json makeDefaultConfigJson() {
+    return pl::config::defaultJson(ModConfig{});
 }
 
-nlohmann::json makeConfigSchemaJson() {
-    auto schema = pl::config::schema(ModConfig{});
-    schema["properties"]["rules"] = {
-        {"type", "object"},
-        {"title", "Sorting Rules"},
-        {"description", "Rules loaded from rulesFileName override these defaults."},
-        {"properties", {
-            {"strategy", {{"type", "string"}, {"enum", chest_sorter::core::strategyOptionsJson()}}},
-            {"source_mode", {{"type", "string"}, {"enum", {"all_nearby", "only_whitelisted", "only_matching_rules"}}}},
-            {"destination_mode", {{"type", "string"}, {"enum", {"current_only", "allow_any"}}}},
-            {"sort_keys", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", chest_sorter::core::sortKeyOptionsJson()}}}}},
-        }},
-    };
-    return schema;
+// config.schema.json is the same reflected schema; it is shipped in the
+// .levipack so the launcher can render a settings UI without the mod running.
+nlohmann::ordered_json makeConfigSchemaJson() {
+    return pl::config::schema(ModConfig{});
 }
 
 } // namespace clange_me

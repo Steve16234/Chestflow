@@ -1,0 +1,23 @@
+{
+    "version": 3,
+    "enabled": true,
+    "dryRun": false,
+    "buttonLabel": "Chest Sort",
+    "buttonId": "chest_sorter.sort",
+    "moduleId": "chest_sorter.module",
+    "radius": 6.0,
+    "includeBarrels": false,
+    "includeShulkerBoxes": false,
+    "respectWhitelist": true,
+    "maxMovesPerClick": 200,
+    "useRulesFile": true,
+    "rulesFileName": "rules.json",
+    "enablePacketProbe": false,
+    "probeDumpFile": "packet_probe.log",
+    "currentContainerSignature": "",
+    "nearbyContainersSignature": "",
+    "moveItemSignature": "",
+    "itemIdSignature": "",
+    "displayNameSignature": "",
+    "colorSignature": ""
+}

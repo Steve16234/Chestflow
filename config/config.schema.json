@@ -1,0 +1,133 @@
+{
+    "type": "object",
+    "properties": {
+        "version": {
+            "type": "integer",
+            "default": 3,
+            "title": "Version",
+            "readOnly": true
+        },
+        "enabled": {
+            "type": "boolean",
+            "default": true,
+            "title": "Enabled",
+            "description": "Master switch."
+        },
+        "dryRun": {
+            "type": "boolean",
+            "default": false,
+            "title": "Dry Run",
+            "description": "Log the plan without changing containers."
+        },
+        "buttonLabel": {
+            "type": "string",
+            "default": "Chest Sort",
+            "title": "Button Label",
+            "description": "Text shown on the overlay button."
+        },
+        "buttonId": {
+            "type": "string",
+            "default": "chest_sorter.sort",
+            "title": "Button ID",
+            "description": "Unique Mod Menu button id."
+        },
+        "moduleId": {
+            "type": "string",
+            "default": "chest_sorter.module",
+            "title": "Module ID",
+            "description": "Unique Mod Menu module id."
+        },
+        "radius": {
+            "type": "number",
+            "default": 6.0,
+            "title": "Radius",
+            "description": "Search radius in blocks.",
+            "minimum": 1.0,
+            "maximum": 64.0
+        },
+        "includeBarrels": {
+            "type": "boolean",
+            "default": false,
+            "title": "Include Barrels"
+        },
+        "includeShulkerBoxes": {
+            "type": "boolean",
+            "default": false,
+            "title": "Include Shulker Boxes"
+        },
+        "respectWhitelist": {
+            "type": "boolean",
+            "default": true,
+            "title": "Respect Whitelist",
+            "description": "Skip containers the adapter marks as not whitelisted."
+        },
+        "maxMovesPerClick": {
+            "type": "integer",
+            "default": 200,
+            "title": "Max Moves Per Click",
+            "minimum": 1.0,
+            "maximum": 1000.0
+        },
+        "useRulesFile": {
+            "type": "boolean",
+            "default": true,
+            "title": "Use Rules File",
+            "description": "Read sorting rules from rulesFileName next to this config."
+        },
+        "rulesFileName": {
+            "type": "string",
+            "default": "rules.json",
+            "title": "Rules File Name"
+        },
+        "enablePacketProbe": {
+            "type": "boolean",
+            "default": false,
+            "title": "Enable Packet Probe",
+            "description": "Dev only: hook the ItemStackRequest sender and dump arguments."
+        },
+        "probeDumpFile": {
+            "type": "string",
+            "default": "packet_probe.log",
+            "title": "Probe Dump File",
+            "description": "Probe output file, relative to the mod data directory."
+        },
+        "currentContainerSignature": {
+            "type": "string",
+            "default": "",
+            "title": "Current Container Signature",
+            "description": "Signature of the function that returns the open container."
+        },
+        "nearbyContainersSignature": {
+            "type": "string",
+            "default": "",
+            "title": "Nearby Containers Signature",
+            "description": "Signature of the nearby container scan."
+        },
+        "moveItemSignature": {
+            "type": "string",
+            "default": "",
+            "title": "Move Item Signature",
+            "description": "Signature of the slot move function."
+        },
+        "itemIdSignature": {
+            "type": "string",
+            "default": "",
+            "title": "Item ID Signature",
+            "description": "Signature of the ItemStack item id accessor."
+        },
+        "displayNameSignature": {
+            "type": "string",
+            "default": "",
+            "title": "Display Name Signature",
+            "description": "Signature of the ItemStack display name accessor."
+        },
+        "colorSignature": {
+            "type": "string",
+            "default": "",
+            "title": "Color Signature",
+            "description": "Signature of the ItemStack color accessor."
+        }
+    },
+    "title": "Chestflow Config",
+    "description": "Overlay button, sorting rules and game-adapter settings for nearby chest sorting."
+}

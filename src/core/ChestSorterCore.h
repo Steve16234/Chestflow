@@ -1,8 +1,16 @@
+#pragma once
+
+// Pure sorting core: no SDK, no Android, no filesystem side effects beyond the
+// rules-file helpers at the bottom. Everything here is host-testable (see
+// tests/test_main.cpp), which keeps the risky game-side code (GameBridge)
+// isolated from the logic that decides *what* to move.
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <optional>
 #include <regex>
 #include <string>
@@ -15,7 +23,10 @@
 
 namespace chest_sorter::core {
 
-using Json = nlohmann::json;
+// ordered_json keeps rules.json key order stable when it is written back out,
+// and keeps every translation unit on a single JSON type (the SDK config API
+// in pl/Config.hpp also speaks ordered_json).
+using Json = nlohmann::ordered_json;
 
 enum class Strategy {
     MergeIntoCurrent,
@@ -178,7 +189,7 @@ inline std::optional<Strategy> strategyFrom(std::string_view value) {
 }
 
 inline std::optional<SortKey> sortKeyFrom(std::string_view value) {
-    const auto key = lower(std::string(value));
+    const auto key = lower(trim(value));
     if (key == "item_id" || key == "id") return SortKey::ItemId;
     if (key == "display_name" || key == "name") return SortKey::DisplayName;
     if (key == "color") return SortKey::Color;
@@ -188,6 +199,18 @@ inline std::optional<SortKey> sortKeyFrom(std::string_view value) {
     return std::nullopt;
 }
 
+inline std::string sortKeyName(SortKey value) {
+    switch (value) {
+    case SortKey::ItemId: return "item_id";
+    case SortKey::DisplayName: return "display_name";
+    case SortKey::Color: return "color";
+    case SortKey::CountDescending: return "count_desc";
+    case SortKey::DurabilityDescending: return "durability_desc";
+    case SortKey::EnchantmentCount: return "enchantment_count";
+    }
+    return "item_id";
+}
+
 inline std::string strategyName(Strategy value) {
     switch (value) {
     case Strategy::MergeIntoCurrent: return "merge_into_current";
@@ -195,6 +218,38 @@ inline std::string strategyName(Strategy value) {
     case Strategy::DistributeByKey: return "distribute_by_key";
     }
     return "merge_into_current";
+}
+
+inline std::string sourceModeName(SourceMode value) {
+    switch (value) {
+    case SourceMode::AllNearby: return "all_nearby";
+    case SourceMode::OnlyWhitelisted: return "only_whitelisted";
+    case SourceMode::OnlyMatchingRules: return "only_matching_rules";
+    }
+    return "all_nearby";
+}
+
+inline std::string destinationModeName(DestinationMode value) {
+    switch (value) {
+    case DestinationMode::CurrentOnly: return "current_only";
+    case DestinationMode::AllowAnyAllowedContainer: return "allow_any";
+    }
+    return "current_only";
+}
+
+inline bool isKnownMatchType(std::string_view value) {
+    const auto type = lower(std::string(value));
+    if (type == "item_id" || type == "id") return true;
+    if (type == "display_name" || type == "name") return true;
+    if (type == "color") return true;
+    if (type == "nbt_hash" || type == "nbt") return true;
+    if (type.rfind("regex", 0) == 0) {
+        const auto field = type.substr(5);
+        return field.empty() || field == ":id" || field == ":item_id" || field == ":name" ||
+               field == ":display_name" || field == ":color" || field == ":nbt" ||
+               field == ":nbt_hash";
+    }
+    return false;
 }
 
 } // namespace detail
@@ -208,6 +263,11 @@ inline Json sortKeyOptionsJson() {
                         "durability_desc", "enchantment_count"});
 }
 
+inline Json matchTypeOptionsJson() {
+    return Json::array({"item_id", "display_name", "color", "nbt_hash",
+                        "regex:id", "regex:name", "regex:color", "regex:nbt"});
+}
+
 inline SortSettings settingsFromJson(const Json &value) {
     SortSettings settings;
     if (!value.is_object()) {
@@ -217,20 +277,27 @@ inline SortSettings settingsFromJson(const Json &value) {
     if (const auto strategy = detail::strategyFrom(value.value("strategy", "merge_into_current"))) {
         settings.strategy = *strategy;
     }
-    settings.sourceMode = value.value("source_mode", "all_nearby") == "only_whitelisted"
-                              ? SourceMode::OnlyWhitelisted
-                              : (value.value("source_mode", "all_nearby") == "only_matching_rules"
-                                     ? SourceMode::OnlyMatchingRules
-                                     : SourceMode::AllNearby);
-    settings.destinationMode = value.value("destination_mode", "current_only") == "allow_any"
-                                   ? DestinationMode::AllowAnyAllowedContainer
-                                   : DestinationMode::CurrentOnly;
-    settings.radius = value.value("radius", 6.0f);
+
+    const auto sourceMode = detail::lower(value.value("source_mode", std::string{"all_nearby"}));
+    if (sourceMode == "only_whitelisted") {
+        settings.sourceMode = SourceMode::OnlyWhitelisted;
+    } else if (sourceMode == "only_matching_rules") {
+        settings.sourceMode = SourceMode::OnlyMatchingRules;
+    } else {
+        settings.sourceMode = SourceMode::AllNearby;
+    }
+
+    settings.destinationMode =
+        detail::lower(value.value("destination_mode", std::string{"current_only"})) == "allow_any"
+            ? DestinationMode::AllowAnyAllowedContainer
+            : DestinationMode::CurrentOnly;
+
+    settings.radius = std::clamp(value.value("radius", 6.0f), 0.0f, 128.0f);
     settings.includeCurrentContainer = value.value("include_current_container", true);
     settings.includeBarrels = value.value("include_barrels", false);
     settings.includeShulkerBoxes = value.value("include_shulker_boxes", false);
     settings.respectWhitelist = value.value("respect_whitelist", true);
-    settings.maxMoves = value.value("max_moves", 200);
+    settings.maxMoves = std::max(0, value.value("max_moves", 200));
 
     settings.sortKeys.clear();
     if (const auto keysIt = value.find("sort_keys"); keysIt != value.end() && keysIt->is_array()) {
@@ -256,7 +323,7 @@ inline SortSettings settingsFromJson(const Json &value) {
             rule.matchType = detail::lower(entry.value("match_type", std::string{"item_id"}));
             rule.pattern = entry.value("pattern", std::string{});
             rule.destinationContainerId = entry.value("destination_container_id", std::string{});
-            rule.sortBy = entry.value("sort_by", std::string{"item_id"});
+            rule.sortBy = detail::lower(entry.value("sort_by", std::string{"item_id"}));
             rule.descending = entry.value("descending", false);
             rule.priority = entry.value("priority", 100);
             settings.rules.push_back(std::move(rule));
@@ -283,22 +350,13 @@ inline Json settingsToJson(const SortSettings &settings) {
 
     Json keys = Json::array();
     for (const auto key : settings.sortKeys) {
-        switch (key) {
-        case SortKey::ItemId: keys.push_back("item_id"); break;
-        case SortKey::DisplayName: keys.push_back("display_name"); break;
-        case SortKey::Color: keys.push_back("color"); break;
-        case SortKey::CountDescending: keys.push_back("count_desc"); break;
-        case SortKey::DurabilityDescending: keys.push_back("durability_desc"); break;
-        case SortKey::EnchantmentCount: keys.push_back("enchantment_count"); break;
-        }
+        keys.push_back(detail::sortKeyName(key));
     }
 
     return {
         {"strategy", detail::strategyName(settings.strategy)},
-        {"source_mode", settings.sourceMode == SourceMode::OnlyWhitelisted
-                            ? "only_whitelisted"
-                            : (settings.sourceMode == SourceMode::OnlyMatchingRules ? "only_matching_rules" : "all_nearby")},
-        {"destination_mode", settings.destinationMode == DestinationMode::AllowAnyAllowedContainer ? "allow_any" : "current_only"},
+        {"source_mode", detail::sourceModeName(settings.sourceMode)},
+        {"destination_mode", detail::destinationModeName(settings.destinationMode)},
         {"radius", settings.radius},
         {"include_current_container", settings.includeCurrentContainer},
         {"include_barrels", settings.includeBarrels},
@@ -310,13 +368,57 @@ inline Json settingsToJson(const SortSettings &settings) {
     };
 }
 
+// Reports rule problems that would otherwise fail silently at runtime (an
+// unknown match_type never matches, a bad glob never matches either). The mod
+// logs these once per rules reload instead of dropping the whole file.
+inline std::vector<std::string> validateSettings(const SortSettings &settings) {
+    std::vector<std::string> problems;
+
+    if (settings.rules.empty()) {
+        // Not an error: an empty rule set just means "sort by key only".
+        return problems;
+    }
+
+    std::unordered_map<std::string, int> seenIds;
+    for (const auto &rule : settings.rules) {
+        const std::string label = rule.id.empty() ? std::string{"<unnamed rule>"} : rule.id;
+
+        if (rule.id.empty()) {
+            problems.push_back("Rule without id; it cannot be referenced as a destination.");
+        } else if (++seenIds[rule.id] > 1) {
+            problems.push_back("Duplicate rule id '" + rule.id + "'.");
+        }
+
+        if (rule.pattern.empty()) {
+            problems.push_back("Rule '" + label + "' has an empty pattern and never matches.");
+        }
+
+        if (!detail::isKnownMatchType(rule.matchType)) {
+            problems.push_back("Rule '" + label + "' has unknown match_type '" + rule.matchType + "'.");
+        } else if (rule.matchType.rfind("regex", 0) == 0) {
+            try {
+                std::regex probe(rule.pattern);
+                (void)probe;
+            } catch (const std::exception &ex) {
+                problems.push_back("Rule '" + label + "' has an invalid regex: " + ex.what());
+            }
+        }
+
+        if (!detail::sortKeyFrom(rule.sortBy)) {
+            problems.push_back("Rule '" + label + "' has unknown sort_by '" + rule.sortBy + "'.");
+        }
+    }
+
+    return problems;
+}
+
 inline bool itemMatches(const ItemStack &item, const Rule &rule) {
     if (rule.pattern.empty()) {
         return false;
     }
 
     std::string_view text;
-    std::string type = detail::lower(rule.matchType);
+    const std::string type = detail::lower(rule.matchType);
     bool useRegex = false;
     if (type.rfind("regex", 0) == 0) {
         useRegex = true;
@@ -330,13 +432,13 @@ inline bool itemMatches(const ItemStack &item, const Rule &rule) {
         } else if (field == ":nbt" || field == ":nbt_hash") {
             text = item.nbtHash;
         } else {
-            text = item.itemId;
+            return false;
         }
     } else if (type == "display_name" || type == "name") {
         text = item.displayName;
     } else if (type == "color") {
         text = item.color;
-    } else if (type == "nbt_hash") {
+    } else if (type == "nbt_hash" || type == "nbt") {
         text = item.nbtHash;
     } else if (type == "item_id" || type == "id") {
         text = item.itemId;
@@ -365,6 +467,7 @@ inline std::optional<RuleMatch> findMatch(const ItemStack &item, const SortSetti
         if (!rule.enabled || !itemMatches(item, rule)) {
             continue;
         }
+        // Lower priority number wins; equal priorities keep file order.
         if (!best || rule.priority < best->priority) {
             best = &rule;
         }
@@ -387,23 +490,27 @@ inline std::string sortValue(const ItemStack &item, SortKey key) {
     case SortKey::Color: return detail::lower(item.color);
     case SortKey::CountDescending: {
         char buffer[32]{};
-        std::snprintf(buffer, sizeof(buffer), "%010d", std::max(0, std::numeric_limits<int>::max() - item.count));
+        std::snprintf(buffer, sizeof(buffer), "%010d",
+                      std::max(0, std::numeric_limits<int>::max() - item.count));
         return buffer;
     }
     case SortKey::DurabilityDescending: {
         char buffer[32]{};
-        std::snprintf(buffer, sizeof(buffer), "%010d", std::max(0, std::numeric_limits<int>::max() - item.durability));
+        std::snprintf(buffer, sizeof(buffer), "%010d",
+                      std::max(0, std::numeric_limits<int>::max() - item.durability));
         return buffer;
     }
     case SortKey::EnchantmentCount: {
         char buffer[32]{};
-        std::snprintf(buffer, sizeof(buffer), "%010d", std::max(0, std::numeric_limits<int>::max() - item.enchantmentCount));
+        std::snprintf(buffer, sizeof(buffer), "%010d",
+                      std::max(0, std::numeric_limits<int>::max() - item.enchantmentCount));
         return buffer;
     }
     }
     return {};
 }
 
+// \x1f separators keep composite keys unambiguous (item ids never contain them).
 inline std::string groupKey(const ItemStack &item, const SortSettings &settings) {
     std::string key;
     for (const auto sortKey : settings.sortKeys) {
@@ -420,13 +527,21 @@ inline bool passesFilters(const ContainerSnapshot &container, const SortSettings
     if (container.isCurrent && !settings.includeCurrentContainer) {
         return false;
     }
-    if (!settings.includeShulkerBoxes && detail::lower(container.type).find("shulker") != std::string::npos) {
+    const auto type = detail::lower(container.type);
+    if (!settings.includeShulkerBoxes && type.find("shulker") != std::string::npos) {
         return false;
     }
-    if (!settings.includeBarrels && detail::lower(container.type).find("barrel") != std::string::npos) {
+    if (!settings.includeBarrels && type.find("barrel") != std::string::npos) {
         return false;
     }
     return true;
+}
+
+inline int slotCapacity(const ItemStack &slot) {
+    if (slot.itemId.empty()) {
+        return slot.maxStackSize > 0 ? slot.maxStackSize : 64;
+    }
+    return std::max(0, slot.maxStackSize - slot.count);
 }
 
 inline Plan buildPlan(const ContainerSnapshot &current,
@@ -453,6 +568,11 @@ inline Plan buildPlan(const ContainerSnapshot &current,
         if (settings.sourceMode == SourceMode::OnlyWhitelisted && !container.whitelisted) {
             continue;
         }
+        // Merge-into-current never drains the container the player has open:
+        // that would shuffle the GUI the player is looking at for no gain.
+        if (settings.strategy == Strategy::MergeIntoCurrent && container.isCurrent) {
+            continue;
+        }
         for (const auto &item : container.items) {
             if (item.count <= 0) {
                 continue;
@@ -461,17 +581,24 @@ inline Plan buildPlan(const ContainerSnapshot &current,
             if (settings.sourceMode == SourceMode::OnlyMatchingRules && !match) {
                 continue;
             }
-            if (settings.strategy == Strategy::MergeIntoCurrent && container.isCurrent) {
-                continue;
+            // A matched rule may override the grouping key with its own sort_by
+            // field, so rule-specific buckets stay together.
+            std::string key = groupKey(item, settings);
+            if (match) {
+                if (const auto ruleKey = detail::sortKeyFrom(match.rule->sortBy)) {
+                    key.assign(1, '\x1f');
+                    key.append(sortValue(item, *ruleKey));
+                }
             }
-            entries.push_back({&container, &item, groupKey(item, settings), match});
+            entries.push_back({&container, &item, std::move(key), std::move(match)});
         }
     }
 
     std::stable_sort(entries.begin(), entries.end(), [](const Entry &lhs, const Entry &rhs) {
         if (lhs.key != rhs.key) return lhs.key < rhs.key;
-        if (lhs.match && rhs.match) return lhs.match->rule->priority < rhs.match->rule->priority;
-        return bool(lhs.match) > bool(rhs.match);
+        const int lhsPriority = lhs.match ? lhs.match->rule->priority : std::numeric_limits<int>::max();
+        const int rhsPriority = rhs.match ? rhs.match->rule->priority : std::numeric_limits<int>::max();
+        return lhsPriority < rhsPriority;
     });
 
     std::unordered_map<std::string, const ContainerSnapshot *> destinations;
@@ -496,10 +623,15 @@ inline Plan buildPlan(const ContainerSnapshot &current,
         return &current;
     };
 
-    std::unordered_map<std::string, int> placed;
+    // Amounts already promised to a slot during this plan. The snapshots are
+    // static, so without this two entries could both fill the same slot.
+    std::unordered_map<std::string, int> reserved;
+
+    const int maxMoves = std::max(0, settings.maxMoves);
     for (const auto &entry : entries) {
-        if (plan.moves.size() >= static_cast<size_t>(std::max(0, settings.maxMoves))) {
-            plan.warnings.push_back("Reached max_moves; remaining items were skipped.");
+        if (static_cast<int>(plan.moves.size()) >= maxMoves) {
+            plan.warnings.push_back("Reached max_moves (" + std::to_string(maxMoves) +
+                                    "); remaining items were skipped.");
             break;
         }
 
@@ -510,31 +642,42 @@ inline Plan buildPlan(const ContainerSnapshot &current,
         }
 
         int remaining = entry.item->count;
-        for (const auto &slot : destination->items) {
-            if (remaining <= 0) break;
-            if (!slot.itemId.empty() && slot.itemId != entry.item->itemId) continue;
-            if (groupKey(slot, settings) != entry.key) continue;
-            const int capacity = std::max(0, slot.maxStackSize - slot.count);
-            if (capacity <= 0) continue;
+
+        auto tryPlaceInto = [&](const ItemStack &slot, bool matchItemOnly) {
+            if (remaining <= 0) {
+                return;
+            }
+            if (matchItemOnly && slot.itemId != entry.item->itemId) {
+                return;
+            }
+            if (!matchItemOnly && !slot.itemId.empty()) {
+                return;
+            }
+            const auto reservationKey = destination->id + "#" + std::to_string(slot.slot);
+            const int alreadyReserved = reserved[reservationKey];
+            const int capacity = slotCapacity(slot) - alreadyReserved;
+            if (capacity <= 0) {
+                return;
+            }
             const int amount = std::min(capacity, remaining);
             plan.moves.push_back({source->id, entry.item->slot, destination->id, slot.slot, amount,
                                   entry.match ? entry.match->rule->id : "default"});
-            placed[destination->id + ":" + std::to_string(slot.slot)] += amount;
+            reserved[reservationKey] = alreadyReserved + amount;
             remaining -= amount;
+        };
+
+        // First top up partial stacks of the same item, then use empty slots.
+        for (const auto &slot : destination->items) {
+            tryPlaceInto(slot, true);
+        }
+        for (const auto &slot : destination->items) {
+            tryPlaceInto(slot, false);
         }
 
         if (remaining > 0) {
-            for (const auto &slot : destination->items) {
-                if (!slot.itemId.empty()) continue;
-                plan.moves.push_back({source->id, entry.item->slot, destination->id, slot.slot, remaining,
-                                      entry.match ? entry.match->rule->id : "default"});
-                placed[destination->id + ":" + std::to_string(slot.slot)] += remaining;
-                remaining = 0;
-                break;
-            }
-        }
-        if (remaining > 0) {
-            plan.warnings.push_back("No free/merge slot for " + entry.item->itemId + " in " + destination->id);
+            plan.warnings.push_back("No free/merge slot for " + entry.item->itemId + " in " +
+                                    destination->id + " (" + std::to_string(remaining) +
+                                    " item(s) left).");
         }
     }
 

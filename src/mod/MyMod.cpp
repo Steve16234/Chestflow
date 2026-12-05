@@ -10,6 +10,28 @@
 #include "game/PacketProbe.h"
 
 namespace clange_me {
+namespace {
+
+// Written to rules.json when the file is missing or unparseable. Deliberately
+// conservative: merge into the open chest, no rules, so a first run can never
+// move anything the player did not ask for.
+chest_sorter::core::Json defaultRulesJson() {
+    chest_sorter::core::Json rules = chest_sorter::core::Json::object();
+    rules["strategy"] = "merge_into_current";
+    rules["source_mode"] = "all_nearby";
+    rules["destination_mode"] = "current_only";
+    rules["include_current_container"] = true;
+    rules["include_barrels"] = false;
+    rules["include_shulker_boxes"] = false;
+    rules["respect_whitelist"] = true;
+    rules["max_moves"] = 200;
+    rules["sort_keys"] = {"item_id"};
+    rules["rules"] = chest_sorter::core::Json::array();
+    return rules;
+}
+
+} // namespace
+
 
 ClangeMeMod &ClangeMeMod::instance() {
     static ClangeMeMod instance;
@@ -56,8 +78,19 @@ bool ClangeMeMod::enable() {
     if (!registerUi()) {
         self.getLogger().warn("Mod Menu UI registration failed; button will not be available");
     }
-    if (mConfig.enablePacketProbe && !chest_sorter::probe::installSendProbe()) {
-        self.getLogger().warn("Packet probe could not be installed");
+    if (mConfig.enablePacketProbe) {
+        // Dump next to the mod's data files so it can be pulled off the device
+        // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
+        const auto dumpPath = self.getDataDir() /
+                              (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
+        if (!chest_sorter::probe::installSendProbe(dumpPath)) {
+            self.getLogger().warn("Send probe could not be installed");
+        }
+        // The response probe tells us whether the local server accepted a
+        // request, which is the acceptance criterion for the move path.
+        if (!chest_sorter::probe::installResponseProbe(dumpPath)) {
+            self.getLogger().warn("Response probe could not be installed");
+        }
     }
     return true;
 }
@@ -65,14 +98,14 @@ bool ClangeMeMod::enable() {
 bool ClangeMeMod::disable() {
     getSelf().getLogger().debug("Disabling chest sorter...");
     unregisterUi();
-    chest_sorter::probe::removeSendProbe();
+    chest_sorter::probe::removeAll();
     return true;
 }
 
 bool ClangeMeMod::unload() {
     getSelf().getLogger().debug("Unloading chest sorter...");
     unregisterUi();
-    chest_sorter::probe::removeSendProbe();
+    chest_sorter::probe::removeAll();
     mConfigFile.reset();
     return true;
 }
@@ -169,41 +202,38 @@ void ClangeMeMod::refreshButtonVisibility() {
 
 void ClangeMeMod::reloadSettings() {
     std::lock_guard<std::mutex> lock(mSettingsMutex);
-    std::string error;
-    chest_sorter::core::Json rules = chest_sorter::core::Json::object();
+    auto &logger = getSelf().getLogger();
 
+    chest_sorter::core::Json rules;
     if (mConfig.useRulesFile) {
         const auto path = getSelf().getConfigDir() / mConfig.rulesFileName;
+        std::string error;
         rules = chest_sorter::core::loadRulesFile(path, error);
         if (!error.empty()) {
-            getSelf().getLogger().warn("{}", error);
-            chest_sorter::core::Json defaults = chest_sorter::core::Json::object();
-            defaults["strategy"] = "merge_into_current";
-            defaults["source_mode"] = "all_nearby";
-            defaults["destination_mode"] = "current_only";
-            defaults["radius"] = mConfig.radius;
-            defaults["include_current_container"] = true;
-            defaults["sort_keys"] = {"item_id"};
-            defaults["rules"] = chest_sorter::core::Json::array();
-            chest_sorter::core::saveRulesFile(path, defaults);
-            rules = defaults;
+            logger.warn("{}", error);
+            rules = defaultRulesJson();
+            if (const auto saveError = chest_sorter::core::saveRulesFile(path, rules);
+                !saveError.empty()) {
+                logger.warn("{}", saveError);
+            }
         }
     } else {
-        rules["strategy"] = "merge_into_current";
-        rules["source_mode"] = "all_nearby";
-        rules["destination_mode"] = "current_only";
-        rules["radius"] = mConfig.radius;
-        rules["include_current_container"] = true;
-        rules["sort_keys"] = {"item_id"};
-        rules["rules"] = chest_sorter::core::Json::array();
+        rules = defaultRulesJson();
     }
 
+    // config.json wins for these knobs: they are exposed in the launcher's
+    // settings UI, so a value set there must not be silently overridden by a
+    // stale rules.json.
     rules["radius"] = mConfig.radius;
     rules["include_barrels"] = mConfig.includeBarrels;
     rules["include_shulker_boxes"] = mConfig.includeShulkerBoxes;
     rules["respect_whitelist"] = mConfig.respectWhitelist;
     mSettings = chest_sorter::core::settingsFromJson(rules);
-    mSettings.maxMoves = std::min(mSettings.maxMoves, mConfig.maxMovesPerClick);
+    mSettings.maxMoves = std::min(mSettings.maxMoves, std::max(0, mConfig.maxMovesPerClick));
+
+    for (const auto &problem : chest_sorter::core::validateSettings(mSettings)) {
+        logger.warn("Rules: {}", problem);
+    }
 }
 
 void ClangeMeMod::handleSortClick() {

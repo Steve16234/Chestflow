@@ -1,121 +1,337 @@
-// Runtime probe implementation. Uses only public SDK APIs (pl::memory::hook).
 #include "game/PacketProbe.h"
 
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <mutex>
 #include <sstream>
+#include <string_view>
 
 #include <pl/Logger.hpp>
 
-// AArch64 calling convention: x0-x7 are arguments. We build a raw detour in
-// inline asm by defining a normal C++ function; the compiler passes args in
-// x0-x7, so our function signature with 8 uintptr_t params maps to x0-x7.
 namespace chest_sorter::probe {
 namespace {
 
 pl::log::Logger &log() { return pl::log::Logger::getOrCreate("ChestProbe"); }
 
-CapturedRequest gLast;
-void *gOriginal = nullptr;
-pl::memory::HookHandle gHook;
-bool gInstalled = false;
+// Only the first captures are interesting; after that a probe would just spam
+// logcat every time the player touches a chest.
+constexpr unsigned long long kMaxDumps = 16;
+constexpr size_t kDumpBytes = 256;
+constexpr size_t kDumpArgs = 8;
 
-uintptr_t gSendAddr = 0;
+struct ProbeState {
+    const char *name = "";
+    std::atomic<uintptr_t> address{0};
+    void *original = nullptr;
+    pl::memory::HookHandle hook;
+    std::mutex mutex;
+    CapturedRequest captured;
+    std::filesystem::path dumpPath;
+};
 
-void dumpMemory(uintptr_t ptr, size_t len, std::string &out) {
-    char line[64];
-    for (size_t off = 0; off < len; off += 16) {
-        std::snprintf(line, sizeof(line), "  +0x%03zx: ", off);
+ProbeState gSend{"send"};
+ProbeState gResponse{"response"};
+
+std::mutex &captureMutex() { return gSend.mutex; } // both states share one lock
+std::mutex gResponseMutex;
+
+// ---------------------------------------------------------------------------
+// /proc/self/maps helpers
+// ---------------------------------------------------------------------------
+
+// Returns true only when [address, address+length) sits inside a readable
+// mapping. Dumping a bogus pointer would otherwise kill the game with a
+// SIGSEGV, which is much harder to diagnose than a skipped dump.
+bool isReadable(uintptr_t address, size_t length) {
+    if (address == 0) {
+        return false;
+    }
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) {
+        return false;
+    }
+    const uintptr_t end = address + length;
+    if (end < address) {
+        return false; // overflow
+    }
+
+    std::string line;
+    while (std::getline(maps, line)) {
+        std::istringstream fields(line);
+        std::string range;
+        std::string perms;
+        if (!(fields >> range >> perms) || perms.size() < 2) {
+            continue;
+        }
+        if (perms[0] != 'r') {
+            continue;
+        }
+        const auto dash = range.find('-');
+        if (dash == std::string::npos) {
+            continue;
+        }
+        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
+        const auto stop = static_cast<uintptr_t>(std::strtoull(range.substr(dash + 1).c_str(), nullptr, 16));
+        if (address >= start && end <= stop) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Load bias of a mapped shared object: mapping start minus file offset, which
+// is the value the linker used as base when relocating the ELF.
+uintptr_t locateModuleBase(std::string_view moduleName) {
+    if (moduleName.empty()) {
+        return 0;
+    }
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) {
+        return 0;
+    }
+
+    uintptr_t base = 0;
+    std::string line;
+    while (std::getline(maps, line)) {
+        if (line.find(moduleName) == std::string::npos) {
+            continue;
+        }
+        std::istringstream fields(line);
+        std::string range;
+        std::string perms;
+        std::string offset;
+        if (!(fields >> range >> perms >> offset)) {
+            continue;
+        }
+        const auto dash = range.find('-');
+        if (dash == std::string::npos) {
+            continue;
+        }
+        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
+        const auto fileOffset = static_cast<uintptr_t>(std::strtoull(offset.c_str(), nullptr, 16));
+        if (start < fileOffset) {
+            continue;
+        }
+        const auto candidate = start - fileOffset;
+        if (base == 0 || candidate < base) {
+            base = candidate;
+        }
+    }
+    return base;
+}
+
+std::string hexDumpOf(uintptr_t address, size_t length) {
+    std::string out;
+    out.reserve(length * 3 + length / 16 * 8 + 16);
+    char line[80];
+    for (size_t offset = 0; offset < length; offset += 16) {
+        std::snprintf(line, sizeof(line), "  +0x%03zx: ", offset);
         out += line;
-        for (size_t i = 0; i < 16 && off + i < len; i++) {
-            unsigned char b = *reinterpret_cast<const unsigned char *>(ptr + off + i);
-            std::snprintf(line, sizeof(line), "%02X ", b);
+        for (size_t i = 0; i < 16 && offset + i < length; ++i) {
+            const auto value = *reinterpret_cast<const unsigned char *>(address + offset + i);
+            std::snprintf(line, sizeof(line), "%02X ", value);
             out += line;
         }
         out += '\n';
     }
+    return out;
 }
 
-// Detour: x0..x7 are the original function's arguments.
-void detour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-            uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
-    (void)a5;
-    (void)a6;
-    (void)a7;
+void appendDump(const std::filesystem::path &path, const std::string &text) {
+    if (path.empty()) {
+        return;
+    }
+    std::error_code ec;
+    if (!path.parent_path().empty()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    std::ofstream stream(path, std::ios::binary | std::ios::app);
+    if (stream) {
+        stream << text;
+    }
+}
 
-    gLast.captured = true;
-    gLast.senderPtr = a0;
-    gLast.packetPtr = a1;
-    gLast.x0 = a0;
-    gLast.x1 = a1;
-    gLast.x2 = a2;
-    gLast.x3 = a3;
+// ---------------------------------------------------------------------------
+// Capture
+// ---------------------------------------------------------------------------
 
-    // a1 is likely the packet object. Dump its first 128 bytes.
+void record(ProbeState &state, std::mutex &mutex, const uintptr_t (&args)[kDumpArgs]) {
+    std::lock_guard<std::mutex> lock(mutex);
+
+    auto &captured = state.captured;
+    captured.captured = true;
+    ++captured.count;
+    captured.senderPtr = args[0];
+    captured.packetPtr = args[1];
+    captured.x0 = args[0];
+    captured.x1 = args[1];
+    captured.x2 = args[2];
+    captured.x3 = args[3];
+    captured.x4 = args[4];
+    captured.x5 = args[5];
+    captured.x6 = args[6];
+    captured.x7 = args[7];
+
+    if (captured.count > kMaxDumps) {
+        return;
+    }
+
+    // x1 looks like the packet object in every call site we disassembled; dump
+    // it if it is readable, otherwise fall back to x0.
+    uintptr_t payload = args[1];
+    if (!isReadable(payload, 64)) {
+        payload = args[0];
+    }
+    captured.hexDump = isReadable(payload, kDumpBytes) ? hexDumpOf(payload, kDumpBytes) : std::string{};
+
     std::ostringstream oss;
-    oss << "\n=== ItemStackRequest send hooked @0x" << std::hex << gSendAddr << " ===\n";
-    oss << "x0=" << a0 << " x1=" << a1 << " x2=" << a2 << " x3=" << a3 << "\n";
-    oss << "x4=" << a4 << " (packet type string ptr often here)\n";
-    if (a1) {
-        oss << "packet@0x" << a1 << " first 128 bytes:\n";
-        std::string dump;
-        dumpMemory(a1, 128, dump);
-        oss << dump;
+    oss << "=== " << state.name << " probe #" << captured.count << " @0x" << std::hex
+        << state.address.load() << " ===\n"
+        << std::dec << "x0=0x" << std::hex << args[0] << " x1=0x" << args[1] << " x2=0x" << args[2]
+        << " x3=0x" << args[3] << "\n"
+        << "x4=0x" << args[4] << " x5=0x" << args[5] << " x6=0x" << args[6] << " x7=0x" << args[7] << "\n"
+        << std::dec;
+    if (!captured.hexDump.empty()) {
+        oss << "payload@0x" << std::hex << payload << std::dec << " (first " << kDumpBytes << " bytes):\n"
+            << captured.hexDump;
+    } else {
+        oss << "payload not readable; dump skipped\n";
     }
-    log().info("{}", oss.str());
 
-    // Call the original function with all 8 args.
-    using Fn = void (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
-                        uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-    if (gOriginal) {
-        reinterpret_cast<Fn>(gOriginal)(a0, a1, a2, a3, a4, a5, a6, a7);
+    log().info("{}", oss.str());
+    appendDump(state.dumpPath, oss.str());
+}
+
+// AArch64 passes the first eight arguments in x0..x7, so a plain 8-parameter
+// function is a valid detour body for a callee of that shape. Returning
+// uintptr_t keeps x0 intact for callers that use the result; void callers
+// ignore it. (Structs returned by value in x0/x1 are not forwarded - none of
+// the probed functions do that.)
+uintptr_t sendDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                     uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    record(gSend, captureMutex(), args);
+
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    if (gSend.original) {
+        return reinterpret_cast<Fn>(gSend.original)(a0, a1, a2, a3, a4, a5, a6, a7);
     }
+    return 0;
+}
+
+uintptr_t responseDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                         uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    record(gResponse, gResponseMutex, args);
+
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    if (gResponse.original) {
+        return reinterpret_cast<Fn>(gResponse.original)(a0, a1, a2, a3, a4, a5, a6, a7);
+    }
+    return 0;
+}
+
+uintptr_t resolveTarget(ProbeState &state, std::string_view signature, uintptr_t rva,
+                        std::string_view moduleName) {
+    uintptr_t address = 0;
+    if (!signature.empty()) {
+        address = pl::memory::resolveSignature(signature, moduleName);
+        if (address != 0) {
+            state.address = address;
+            log().info("{} probe resolved by signature: {}", state.name,
+                       static_cast<const void *>(address));
+            return address;
+        }
+        log().warn("{} probe signature did not match; falling back to module base + RVA", state.name);
+    }
+
+    const auto base = locateModuleBase(moduleName);
+    if (base == 0) {
+        log().warn("{} probe: {} is not mapped", state.name, std::string(moduleName));
+        return 0;
+    }
+    address = base + rva;
+    state.address = address;
+    log().info("{} probe resolved by base {} + 0x{:x} = {}", state.name,
+               static_cast<const void *>(base), rva, static_cast<const void *>(address));
+    return address;
+}
+
+bool install(ProbeState &state, std::string_view signature, uintptr_t rva,
+             std::string_view moduleName, pl::memory::FuncPtr detour,
+             const std::filesystem::path &dumpPath) {
+    if (state.hook.installed()) {
+        return true;
+    }
+
+    state.dumpPath = dumpPath;
+    const auto address = resolveTarget(state, signature, rva, moduleName);
+    if (address == 0) {
+        log().warn("{} probe not installed", state.name);
+        return false;
+    }
+
+    state.original = nullptr;
+    state.hook = pl::memory::HookHandle(reinterpret_cast<pl::memory::FuncPtr>(address), detour,
+                                        reinterpret_cast<pl::memory::FuncPtr *>(&state.original),
+                                        pl::memory::HookPriority::Highest);
+    if (!state.hook.installed()) {
+        log().warn("{} probe failed to hook {}", state.name, static_cast<const void *>(address));
+        return false;
+    }
+
+    log().info("{} probe installed at {}; dump -> {}", state.name,
+               static_cast<const void *>(address),
+               dumpPath.empty() ? std::string{"<logger only>"} : dumpPath.string());
+    return true;
+}
+
+void uninstall(ProbeState &state, std::mutex &mutex) {
+    if (state.hook.installed()) {
+        state.hook.reset();
+        log().info("{} probe removed", state.name);
+    }
+    state.original = nullptr;
+    std::lock_guard<std::mutex> lock(mutex);
+    state.captured.captured = false;
 }
 
 } // namespace
 
-bool installSendProbe() {
-    if (gInstalled) return true;
-
-    // 1) Try signature resolution first (works across small version drift).
-    uintptr_t addr = pl::memory::resolveSignature(kSendSignature, "libminecraftpe.so");
-
-    // 2) Fallback: module base + fixed RVA for this exact build.
-    if (addr == 0) {
-        // resolveSignature can also accept a symbol name; the fixed RVA
-        // fallback needs the module base. Use GlossHook's lib mapping helper
-        // via resolveSignature with a wildcard is unreliable, so require the
-        // signature here. Adjust kSendRva/base lookup if your SDK exposes one.
-        (void)kSendRva;
-    }
-    if (addr == 0) {
-        log().warn("Send probe signature not found; probe not installed");
-        return false;
-    }
-
-    gSendAddr = addr;
-    gOriginal = nullptr;
-    gHook = pl::memory::HookHandle(
-        reinterpret_cast<pl::memory::FuncPtr>(addr),
-        reinterpret_cast<pl::memory::FuncPtr>(&detour),
-        reinterpret_cast<pl::memory::FuncPtr *>(&gOriginal),
-        pl::memory::HookPriority::Highest);
-    gInstalled = gHook.installed();
-    if (gInstalled) {
-        log().info("Send probe installed at 0x{}", static_cast<const void *>(addr));
-    } else {
-        log().warn("Failed to install send probe at 0x{}", static_cast<const void *>(addr));
-    }
-    return gInstalled;
+bool installSendProbe(const std::filesystem::path &dumpPath) {
+    return install(gSend, kSendSignature, kSendRva, "libminecraftpe.so",
+                   reinterpret_cast<pl::memory::FuncPtr>(&sendDetour), dumpPath);
 }
 
-bool removeSendProbe() {
-    if (!gInstalled) return true;
-    gHook.reset();
-    gOriginal = nullptr;
-    gInstalled = false;
-    return true;
+bool installResponseProbe(const std::filesystem::path &dumpPath) {
+    // No verified byte signature for the response handler yet, so this always
+    // goes through module base + RVA (docs/XREF_PROGRESS_1.26.66.1.md).
+    return install(gResponse, std::string_view{}, kResponseRva, "libminecraftpe.so",
+                   reinterpret_cast<pl::memory::FuncPtr>(&responseDetour), dumpPath);
 }
 
-CapturedRequest &lastRequest() { return gLast; }
+void removeSendProbe() { uninstall(gSend, captureMutex()); }
+
+void removeResponseProbe() { uninstall(gResponse, gResponseMutex); }
+
+void removeAll() {
+    removeSendProbe();
+    removeResponseProbe();
+}
+
+bool sendProbeInstalled() { return gSend.hook.installed(); }
+
+bool responseProbeInstalled() { return gResponse.hook.installed(); }
+
+CapturedRequest lastRequest() {
+    std::lock_guard<std::mutex> lock(captureMutex());
+    return gSend.captured;
+}
+
+uintptr_t sendProbeAddress() { return gSend.address.load(); }
 
 } // namespace chest_sorter::probe

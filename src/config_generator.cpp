@@ -6,7 +6,10 @@
 
 namespace {
 
-bool writeJson(const std::filesystem::path &path, const nlohmann::json &value) {
+// Same formatting as pl::config::writeConfig (4-space indent, trailing
+// newline) so generated files match what the mod writes at runtime and diffs
+// stay clean.
+bool writeJson(const std::filesystem::path &path, const nlohmann::ordered_json &value) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     if (ec) {
@@ -20,8 +23,13 @@ bool writeJson(const std::filesystem::path &path, const nlohmann::json &value) {
         return false;
     }
 
-    stream << value.dump(2) << '\n';
-    return stream.good();
+    stream << value.dump(4) << '\n';
+    if (!stream.good()) {
+        std::cerr << "Failed to write " << path << '\n';
+        return false;
+    }
+    std::cout << "Wrote " << path.string() << '\n';
+    return true;
 }
 
 } // namespace

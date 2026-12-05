@@ -57,7 +57,6 @@ if(NOT ANDROID)
     add_executable(levi_config_generator
         src/config_generator.cpp
         src/mod/Config.cpp
-        src/core/ChestSorterCore.cpp
     )
 
     target_include_directories(levi_config_generator
@@ -79,6 +78,20 @@ if(NOT ANDROID)
         COMMENT "Generating config.json and config.schema.json"
         VERBATIM
     )
+
+    # Host-only tests for the pure sorting core (no SDK, no Android NDK).
+    option(LEVI_BUILD_TESTS "Build the host tests for the sorting core" OFF)
+    if(LEVI_BUILD_TESTS)
+        enable_testing()
+
+        add_executable(chest_sorter_core_test
+            tests/test_main.cpp
+            src/core/ChestSorterCore.cpp
+        )
+        target_include_directories(chest_sorter_core_test PRIVATE src)
+        target_link_libraries(chest_sorter_core_test PRIVATE nlohmann_json::nlohmann_json)
+        add_test(NAME core COMMAND chest_sorter_core_test)
+    endif()
 
     return()
 endif()

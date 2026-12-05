@@ -1,0 +1,15 @@
+{
+    "strategy": "merge_into_current",
+    "source_mode": "all_nearby",
+    "destination_mode": "current_only",
+    "radius": 6.0,
+    "include_current_container": true,
+    "include_barrels": false,
+    "include_shulker_boxes": false,
+    "respect_whitelist": true,
+    "max_moves": 200,
+    "sort_keys": [
+        "item_id"
+    ],
+    "rules": []
+}

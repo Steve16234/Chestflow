@@ -10,6 +10,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  test-core:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure host tests
+        run: cmake -S tests -B build-tests -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build host tests
+        run: cmake --build build-tests
+
+      - name: Run host tests
+        run: ctest --test-dir build-tests --output-on-failure
+
   build:
     runs-on: ubuntu-latest
 
