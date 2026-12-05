@@ -9,6 +9,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  NDK_VERSION: r28c
+  ANDROID_PLATFORM: android-28
+
 jobs:
   test-core:
     runs-on: ubuntu-latest
@@ -27,32 +31,67 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # The mod only needs the NDK toolchain (clang + libc++ + strip); the
+      # Android SDK proper is not used, so download the NDK directly instead of
+      # going through sdkmanager/setup-android.
+      - name: Cache NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/android-ndk-${{ env.NDK_VERSION }}
+          key: ndk-${{ env.NDK_VERSION }}-linux
 
-      - name: Install Android build tools
+      - name: Download NDK ${{ env.NDK_VERSION }}
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
         run: |
-          sdkmanager "platforms;android-28" "ndk;28.2.13676358"
-          sudo apt-get update
-          sudo apt-get install -y ninja-build
+          curl -fsSL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          unzip -q ndk.zip
+          rm -f ndk.zip
+          ls -d android-ndk-${NDK_VERSION}
 
-      - name: Build packages
-        shell: pwsh
-        run: ./scripts/package.ps1 -Abi all
+      - name: Build ${{ matrix.abi }}
+        run: |
+          NDK="$PWD/android-ndk-${NDK_VERSION}"
+          cmake -S . -B "build-${ABI}" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ABI}" \
+            -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
+            -DANDROID_STL="c++_shared" \
+            -DLEVI_PACKAGE_CONFIG_DIR="$PWD/config"
+          cmake --build "build-${ABI}" --target levi_package
+        env:
+          ABI: ${{ matrix.abi }}
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: chest-sorter
+          name: chest-sorter-${{ matrix.abi }}
           path: build-*/*.levipack
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-core, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
 
       - name: Publish release assets
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build-*/*.levipack
+          files: artifacts/**/*.levipack

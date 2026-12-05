@@ -585,7 +585,7 @@ inline Plan buildPlan(const ContainerSnapshot &current,
             // field, so rule-specific buckets stay together.
             std::string key = groupKey(item, settings);
             if (match) {
-                if (const auto ruleKey = detail::sortKeyFrom(match.rule->sortBy)) {
+                if (const auto ruleKey = detail::sortKeyFrom(match->rule->sortBy)) {
                     key.assign(1, '\x1f');
                     key.append(sortValue(item, *ruleKey));
                 }

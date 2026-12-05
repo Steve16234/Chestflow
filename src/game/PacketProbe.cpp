@@ -1,4 +1,4 @@
-#include "game/PacketProbe.h"
+﻿#include "game/PacketProbe.h"
 
 #include <atomic>
 #include <cstdio>
@@ -31,8 +31,8 @@ struct ProbeState {
     std::filesystem::path dumpPath;
 };
 
-ProbeState gSend{"send"};
-ProbeState gResponse{"response"};
+ProbeState gSend{.name = "send"};
+ProbeState gResponse{.name = "response"};
 
 std::mutex &captureMutex() { return gSend.mutex; } // both states share one lock
 std::mutex gResponseMutex;
@@ -243,7 +243,7 @@ uintptr_t resolveTarget(ProbeState &state, std::string_view signature, uintptr_t
         if (address != 0) {
             state.address = address;
             log().info("{} probe resolved by signature: {}", state.name,
-                       static_cast<const void *>(address));
+                       reinterpret_cast<const void *>(address));
             return address;
         }
         log().warn("{} probe signature did not match; falling back to module base + RVA", state.name);
@@ -257,7 +257,7 @@ uintptr_t resolveTarget(ProbeState &state, std::string_view signature, uintptr_t
     address = base + rva;
     state.address = address;
     log().info("{} probe resolved by base {} + 0x{:x} = {}", state.name,
-               static_cast<const void *>(base), rva, static_cast<const void *>(address));
+               reinterpret_cast<const void *>(base), rva, reinterpret_cast<const void *>(address));
     return address;
 }
 
@@ -280,12 +280,12 @@ bool install(ProbeState &state, std::string_view signature, uintptr_t rva,
                                         reinterpret_cast<pl::memory::FuncPtr *>(&state.original),
                                         pl::memory::HookPriority::Highest);
     if (!state.hook.installed()) {
-        log().warn("{} probe failed to hook {}", state.name, static_cast<const void *>(address));
+        log().warn("{} probe failed to hook {}", state.name, reinterpret_cast<const void *>(address));
         return false;
     }
 
     log().info("{} probe installed at {}; dump -> {}", state.name,
-               static_cast<const void *>(address),
+               reinterpret_cast<const void *>(address),
                dumpPath.empty() ? std::string{"<logger only>"} : dumpPath.string());
     return true;
 }
