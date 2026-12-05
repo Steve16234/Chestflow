@@ -105,3 +105,58 @@ python tools/build_profile.py "Minecraft PE 1.26.52.3.apk" --version 1.26.52.3 -
    成员访问，得出 `ItemStack` / `ContainerManager` 的偏移假设。
 2. 用 `0xC25A2F0` 做 hook，dump `ContainerOpenPacket` 构造后的字段，确认 `windowId`。
 3. 把确认的值填进 `config/versions/1.26.52.3.json`。
+
+## IDA 切片法（推荐）
+
+313 MB 的库 IDA 全量分析会超时，但**只映射需要的地址窗口**就能秒开，并且地址与原库完全一致：
+
+```powershell
+python tools/make_ida_slice.py .analysis/libminecraftpe.so .analysis/mini.so `
+    --range 0xC25A000-0xC25C000 --rdata 0x23BC000-0x23BD000
+
+./scripts/disasm.ps1 -Address 0xC25A2F0 -Length 0x100      # objdump 预览
+# 或走 IDA MCP: open_database(.analysis/mini.so) -> db.pseudocode.get_text(0xC25A2F0)
+```
+
+窗口别贪大：460 KB 的切片在 MCP 里会 timeout，16~40 KB 的切片正常。
+一次只放一个函数区 + 它引用的 .rodata 页即可。
+
+## IDA 反编译确认：ContainerOpenPacket
+
+`0xC25A2F0`（默认构造）反编译结果：
+
+```c
+double sub_C25A2F0(__int64 a1) {
+  *(_WORD *)(a1 + 16) = 0;              // +0x10 u16
+  result = MEMORY[0x27BF5D0];           // 常量 8 字节：02 00 00 00 01 00 00 00
+  *(_QWORD *)a1 = 0x12E0E200u;          // +0x00 vtable
+  *(_QWORD *)(a1 + 56) = 0;             // +0x38
+  *(_QWORD *)(a1 + 64) = -1;            // +0x40  int64 = -1  (entityUniqueId)
+  *(_QWORD *)(a1 + 24) = 0;             // +0x18
+  *(_QWORD *)(a1 + 32) = 0;             // +0x20
+  *(double *)(a1 + 8) = result;         // +0x08 两个 u32：2 和 1
+  *(_DWORD *)(a1 + 40) = 0;             // +0x28
+  *(_WORD *)(a1 + 48) = 0;              // +0x30
+  *(_DWORD *)(a1 + 52) = 0;             // +0x34
+  *(_DWORD *)(a1 + 72) = 1;             // +0x48  int = 1，且有 getter/setter
+  return result;
+}
+```
+
+| 偏移 | 类型 | 说明 |
+|---|---|---|
+| `+0x00` | `void*` | vtable `0x12E0E200` |
+| `+0x08` | 两个 u32 | 初值 2 和 1（疑似两个枚举字段） |
+| `+0x10` | u16 | 0（疑似 `windowId` + `containerType`） |
+| `+0x18` / `+0x20` | qword | 0 |
+| `+0x28` | u32 | 0 |
+| `+0x30` | 16 字节块 | 由另一构造函数整块拷入（`BlockPos` 12 字节占 16） |
+| `+0x38` | qword | 0 |
+| `+0x40` | int64 | -1（`entityUniqueId`） |
+| `+0x48` | int | 1，`0xC25A388` 读 / `0xC25A390` 写 |
+
+`0xC25A370` 返回 46（包 ID），`0xC25A378` 返回 `"ContainerOpenPacket"`，与 `0xC25A250`
+一带的 `.text` 完全吻合 —— 这三个函数就是 `Packet::getId` / `getName` / 字段存取。
+
+> 注：`0xC25A330` 那个"拷贝构造"实际是从**另一个类型**（16 字节块 + 8 字节 id）初始化，
+> 更像是 `ContainerOpenPacket(BlockPos, ActorUniqueID)` 这类重载，不要当成拷贝构造使用。
