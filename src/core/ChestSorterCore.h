@@ -574,7 +574,10 @@ inline Plan buildPlan(const ContainerSnapshot &current,
             continue;
         }
         for (const auto &item : container.items) {
-            if (item.count <= 0) {
+            // An empty slot has no item id. Its default count is 1, so checking
+            // count alone would turn every empty slot into a phantom source
+            // item. Never move slots that hold no item.
+            if (item.itemId.empty() || item.count <= 0) {
                 continue;
             }
             auto match = findMatch(item, settings);
