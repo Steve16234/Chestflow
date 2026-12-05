@@ -8,3 +8,5 @@ dist/
 *.so
 *.log
 *.levipack
+.deps/
+.analysis/

@@ -38,9 +38,10 @@ struct ProbeState {
 
 ProbeState gSend{.name = "send"};
 ProbeState gResponse{.name = "response"};
+ProbeState gContainerOpen{.name = "containerOpen"};
+ProbeState gContainerClose{.name = "containerClose"};
 
-std::mutex &captureMutex() { return gSend.mutex; } // both states share one lock
-std::mutex gResponseMutex;
+std::mutex &captureMutex() { return gSend.mutex; } // all states share one lock
 
 // ---------------------------------------------------------------------------
 // /proc/self/maps helpers
@@ -230,12 +231,38 @@ uintptr_t sendDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
 uintptr_t responseDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
                          uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
     const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
-    record(gResponse, gResponseMutex, args);
+    record(gResponse, captureMutex(), args);
 
     using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
                              uintptr_t, uintptr_t, uintptr_t, uintptr_t);
     if (gResponse.original) {
         return reinterpret_cast<Fn>(gResponse.original)(a0, a1, a2, a3, a4, a5, a6, a7);
+    }
+    return 0;
+}
+
+uintptr_t containerOpenDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                             uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    record(gContainerOpen, captureMutex(), args);
+
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    if (gContainerOpen.original) {
+        return reinterpret_cast<Fn>(gContainerOpen.original)(a0, a1, a2, a3, a4, a5, a6, a7);
+    }
+    return 0;
+}
+
+uintptr_t containerCloseDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                              uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    record(gContainerClose, captureMutex(), args);
+
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    if (gContainerClose.original) {
+        return reinterpret_cast<Fn>(gContainerClose.original)(a0, a1, a2, a3, a4, a5, a6, a7);
     }
     return 0;
 }
@@ -311,25 +338,59 @@ void initLogFile(const std::filesystem::path &logFile) {
     log().init("ChestProbe", logFile);
 }
 
-bool installSendProbe(const std::filesystem::path &dumpPath) {
-    return install(gSend, kSendSignature, kSendRva, "libminecraftpe.so",
+bool installSendProbe(const std::filesystem::path &dumpPath, std::string_view signature,
+                      uintptr_t rva) {
+    if (signature.empty() && rva == 0) {
+        log().warn("send probe: no signature/rva in the version profile; not installed");
+        return false;
+    }
+    return install(gSend, signature, rva, "libminecraftpe.so",
                    reinterpret_cast<pl::memory::FuncPtr>(&sendDetour), dumpPath);
 }
 
-bool installResponseProbe(const std::filesystem::path &dumpPath) {
-    // No verified byte signature for the response handler yet, so this always
-    // goes through module base + RVA (docs/XREF_PROGRESS_1.26.66.1.md).
-    return install(gResponse, std::string_view{}, kResponseRva, "libminecraftpe.so",
+bool installResponseProbe(const std::filesystem::path &dumpPath, std::string_view signature,
+                          uintptr_t rva) {
+    if (signature.empty() && rva == 0) {
+        log().warn("response probe: no signature/rva in the version profile; not installed");
+        return false;
+    }
+    return install(gResponse, signature, rva, "libminecraftpe.so",
                    reinterpret_cast<pl::memory::FuncPtr>(&responseDetour), dumpPath);
+}
+
+bool installContainerOpenProbe(const std::filesystem::path &dumpPath, std::string_view signature,
+                               uintptr_t rva) {
+    if (signature.empty() && rva == 0) {
+        log().warn("containerOpen probe: no signature/rva in the version profile; not installed");
+        return false;
+    }
+    return install(gContainerOpen, signature, rva, "libminecraftpe.so",
+                   reinterpret_cast<pl::memory::FuncPtr>(&containerOpenDetour), dumpPath);
+}
+
+bool installContainerCloseProbe(const std::filesystem::path &dumpPath, std::string_view signature,
+                                uintptr_t rva) {
+    if (signature.empty() && rva == 0) {
+        log().warn("containerClose probe: no signature/rva in the version profile; not installed");
+        return false;
+    }
+    return install(gContainerClose, signature, rva, "libminecraftpe.so",
+                   reinterpret_cast<pl::memory::FuncPtr>(&containerCloseDetour), dumpPath);
 }
 
 void removeSendProbe() { uninstall(gSend, captureMutex()); }
 
-void removeResponseProbe() { uninstall(gResponse, gResponseMutex); }
+void removeResponseProbe() { uninstall(gResponse, captureMutex()); }
+
+void removeContainerProbes() {
+    uninstall(gContainerOpen, captureMutex());
+    uninstall(gContainerClose, captureMutex());
+}
 
 void removeAll() {
     removeSendProbe();
     removeResponseProbe();
+    removeContainerProbes();
 }
 
 bool sendProbeInstalled() { return gSend.hook.installed(); }
@@ -339,6 +400,11 @@ bool responseProbeInstalled() { return gResponse.hook.installed(); }
 CapturedRequest lastRequest() {
     std::lock_guard<std::mutex> lock(captureMutex());
     return gSend.captured;
+}
+
+CapturedRequest lastContainerOpen() {
+    std::lock_guard<std::mutex> lock(captureMutex());
+    return gContainerOpen.captured;
 }
 
 uintptr_t sendProbeAddress() { return gSend.address.load(); }

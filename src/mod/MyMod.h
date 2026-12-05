@@ -7,6 +7,7 @@
 
 #include "core/ChestflowCore.h"
 #include "game/GameBridge.h"
+#include "game/VersionProfile.h"
 #include "mod/Config.h"
 
 #include <pl/Mod.hpp>
@@ -43,10 +44,13 @@ private:
     void reloadSettings();
     void handleSortClick();
     void runSort();
+    void loadVersionProfile();
+    void logProfileGaps();
 
     ll::mod::NativeMod &mSelf;
     ModConfig mConfig;
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
+    chestflow::VersionProfile mProfile;
 
     chestflow::StubGameBridge mStubBridge;
     chestflow::GameBridge *mGameBridge = &mStubBridge;

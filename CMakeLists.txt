@@ -136,6 +136,7 @@ add_library(${MOD_LIBRARY_NAME} SHARED
     src/mod/MyMod.cpp
     src/core/ChestflowCore.cpp
     src/game/PacketProbe.cpp
+    src/game/VersionProfile.cpp
 )
 
 set_target_properties(${MOD_LIBRARY_NAME} PROPERTIES

@@ -1,7 +1,8 @@
 {
-    "version": 3,
+    "version": 4,
     "enabled": true,
     "dryRun": false,
+    "minecraftVersion": "1.26.52.3",
     "buttonLabel": "Chest Sort",
     "buttonId": "chestflow.sort",
     "moduleId": "chestflow.module",
@@ -13,11 +14,5 @@
     "useRulesFile": true,
     "rulesFileName": "rules.json",
     "enablePacketProbe": false,
-    "probeDumpFile": "packet_probe.log",
-    "currentContainerSignature": "",
-    "nearbyContainersSignature": "",
-    "moveItemSignature": "",
-    "itemIdSignature": "",
-    "displayNameSignature": "",
-    "colorSignature": ""
+    "probeDumpFile": "packet_probe.log"
 }

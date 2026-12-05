@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
+#include <pl/memory/Signature.hpp>
 
 #include "game/PacketProbe.h"
 #include "util/FileLogger.h"
@@ -76,6 +78,7 @@ bool ClangeMeMod::load() {
         return false;
     }
     mConfig = mConfigFile->value();
+    loadVersionProfile();
     reloadSettings();
     modLog().info("Loaded (version {}, enabled={})", mConfig.version, mConfig.enabled);
     return true;
@@ -98,13 +101,31 @@ bool ClangeMeMod::enable() {
         // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
         const auto dumpPath = self.getDataDir() /
                               (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
-        if (!chestflow::probe::installSendProbe(dumpPath)) {
-            modLog().warn("Send probe could not be installed");
+        // Addresses come from the version profile only. Using a hardcoded RVA
+        // from a different build would hook unrelated code.
+        const auto sendSignature = mProfile.signature("sendRequest").value_or(std::string{});
+        const auto sendRva = mProfile.rva("sendRequest").value_or(0);
+        if (!chestflow::probe::installSendProbe(dumpPath, sendSignature, sendRva)) {
+            modLog().warn("Send probe not installed (no sendRequest address for this version)");
         }
         // The response probe tells us whether the local server accepted a
         // request, which is the acceptance criterion for the move path.
-        if (!chestflow::probe::installResponseProbe(dumpPath)) {
-            modLog().warn("Response probe could not be installed");
+        const auto responseSignature = mProfile.signature("responseHandler").value_or(std::string{});
+        const auto responseRva = mProfile.rva("responseHandler").value_or(0);
+        if (!chestflow::probe::installResponseProbe(dumpPath, responseSignature, responseRva)) {
+            modLog().warn("Response probe not installed (no responseHandler address for this version)");
+        }
+        // Container open/close: the only way the mod can learn that the player
+        // opened a chest, since the SDK exposes no such event.
+        const auto openSignature = mProfile.signature("containerOpen").value_or(std::string{});
+        const auto openRva = mProfile.rva("containerOpen").value_or(0);
+        if (!chestflow::probe::installContainerOpenProbe(dumpPath, openSignature, openRva)) {
+            modLog().warn("ContainerOpen probe not installed (no containerOpen address for this version)");
+        }
+        const auto closeSignature = mProfile.signature("containerClose").value_or(std::string{});
+        const auto closeRva = mProfile.rva("containerClose").value_or(0);
+        if (!chestflow::probe::installContainerCloseProbe(dumpPath, closeSignature, closeRva)) {
+            modLog().warn("ContainerClose probe not installed (no containerClose address for this version)");
         }
     }
     return true;
@@ -214,6 +235,99 @@ void ClangeMeMod::refreshButtonVisibility() {
         }
     };
     pl::modmenu::registerButton(button);
+}
+
+void ClangeMeMod::loadVersionProfile() {
+    const auto versionsDir = getSelf().getConfigDir() / "versions";
+    std::string error;
+
+    // Explicit version wins. The profile still has to exist - silently falling
+    // back to another version's addresses is exactly how mods crash.
+    if (!mConfig.minecraftVersion.empty()) {
+        mProfile = chestflow::VersionProfile::load(getSelf().getConfigDir(),
+                                                   mConfig.minecraftVersion, error);
+        if (mProfile.empty()) {
+            modLog().warn("Version profile: {}", error);
+            return;
+        }
+        modLog().info("Version profile {} loaded from {}", mProfile.version(), versionsDir.string());
+        logProfileGaps();
+        return;
+    }
+
+    // Autodetect: a profile matches when its clientInstance signature actually
+    // resolves inside the loaded game module. Byte signatures are
+    // version-specific, so a false match is unlikely.
+    std::error_code ec;
+    std::vector<std::filesystem::path> candidates;
+    for (const auto &entry : std::filesystem::directory_iterator(versionsDir, ec)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".json") {
+            candidates.push_back(entry.path());
+        }
+    }
+    if (ec || candidates.empty()) {
+        modLog().warn("No version profiles in {}; set minecraftVersion in config.json", versionsDir.string());
+        return;
+    }
+    std::sort(candidates.begin(), candidates.end());
+
+    for (const auto &path : candidates) {
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream) {
+            continue;
+        }
+
+        chestflow::Json parsed;
+        try {
+            stream >> parsed;
+        } catch (const std::exception &ex) {
+            modLog().warn("Skipping {}: {}", path.filename().string(), ex.what());
+            continue;
+        }
+
+        std::string parseError;
+        auto candidate = chestflow::VersionProfile::parse(parsed, parseError);
+        if (!parseError.empty()) {
+            modLog().warn("Skipping {}: {}", path.filename().string(), parseError);
+            continue;
+        }
+
+        const auto signature = candidate.signature("clientInstance");
+        if (!signature) {
+            modLog().info("{} has no clientInstance signature; cannot autodetect with it",
+                          path.filename().string());
+            continue;
+        }
+        if (pl::memory::resolveSignature(*signature, candidate.moduleName()) == 0) {
+            continue;
+        }
+
+        mProfile = std::move(candidate);
+        modLog().info("Version profile {} autodetected ({})", mProfile.version(),
+                      path.filename().string());
+        logProfileGaps();
+        return;
+    }
+
+    modLog().warn("No version profile matched this build; set minecraftVersion in config.json");
+}
+
+void ClangeMeMod::logProfileGaps() {
+    const auto missingRead = mProfile.missingForRead();
+    if (missingRead.empty()) {
+        modLog().info("Version profile covers the read path");
+    } else {
+        modLog().info("Version profile still needs {} value(s) before it can read containers:",
+                      missingRead.size());
+        for (const auto &name : missingRead) {
+            modLog().warn("  missing {}", name);
+        }
+    }
+
+    const auto missingMove = mProfile.missingForMove();
+    if (!missingMove.empty()) {
+        modLog().info("Move path still needs {} value(s)", missingMove.size());
+    }
 }
 
 void ClangeMeMod::reloadSettings() {

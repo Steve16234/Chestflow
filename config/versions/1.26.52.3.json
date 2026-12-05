@@ -1,0 +1,156 @@
+{
+    "_note": [
+        "Profile for Minecraft PE 1.26.52.3 (arm64-v8a).",
+        "offsets: measured in IDA/llvm-objdump on THIS build - still null.",
+        "rvas: packet constructor/handler anchors found by tools/build_profile.py",
+        "      (see docs/RE_1.26.52.3.md). These are observation points for the",
+        "      probe, not yet verified enough to drive container edits."
+    ],
+    "version": "1.26.52.3",
+    "module": "libminecraftpe.so",
+    "offsets": {
+        "localPlayer": null,
+        "containerManager": null,
+        "currentContainer": null,
+        "containerItems": null,
+        "containerSize": null,
+        "itemStride": null,
+        "itemCount": null,
+        "itemIdPtr": null,
+        "itemNetId": null
+    },
+    "signatures": {
+        "clientInstance": "",
+        "moveItem": "",
+        "pushScreen": ""
+    },
+    "rvas": {
+        "clientInstance": null,
+        "moveItem": null,
+        "pushScreen": null,
+        "containerOpen": 203793136,
+        "containerClose": 203778268,
+        "sendRequest": 201219056,
+        "responseHandler": 201240632
+    },
+    "hints": {
+        "containerOpenPacket": [
+            {
+                "stringVA": 37470413,
+                "text": "ContainerOpenPacket",
+                "xrefs": [
+                    203793276
+                ],
+                "codeAtFirstXref": "00 34 03 91 61 02 80 52 C0 03 5F D6 00 48 40 B9",
+                "functionStartVA": 203792976,
+                "functionSignature": "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91"
+            }
+        ],
+        "containerClosePacket": [
+            {
+                "stringVA": 41586813,
+                "text": "ContainerClosePacket",
+                "xrefs": [
+                    203778340
+                ],
+                "codeAtFirstXref": "00 F4 01 91 81 02 80 52 C0 03 5F D6 00 30 40 B9"
+            }
+        ],
+        "itemStackRequestPacket": [
+            {
+                "stringVA": 40512237,
+                "text": "ItemStackRequestPacket",
+                "xrefs": [
+                    201220488
+                ],
+                "codeAtFirstXref": "00 B4 2B 91 C1 02 80 52 C0 03 5F D6 00 48 40 B9",
+                "functionStartVA": 201219056,
+                "functionSignature": "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91"
+            }
+        ],
+        "itemStackResponsePacket": [
+            {
+                "stringVA": 38436466,
+                "text": " ItemStackResponsePacket - **** START ****",
+                "xrefs": [
+                    268708084
+                ],
+                "codeAtFirstXref": "00 C8 39 91 E8 43 01 91 E3 C3 00 91 41 05 80 52",
+                "functionStartVA": 268706208,
+                "functionSignature": "FD 7B BD A9 F6 57 01 A9 F4 4F 02 A9 FD 03 00 91"
+            },
+            {
+                "stringVA": 38838432,
+                "text": "ItemStackResponsePacket",
+                "xrefs": [
+                    201240872
+                ],
+                "codeAtFirstXref": "00 80 02 91 E1 02 80 52 C0 03 5F D6 00 48 40 B9",
+                "functionStartVA": 201240632,
+                "functionSignature": "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 13 18 40 F9"
+            }
+        ],
+        "chestBlockActor": [],
+        "containerScreenSimulation": [],
+        "itemStack": [
+            {
+                "stringVA": 36895870,
+                "text": "ItemStackNetManagerBase::_isRequestActionAllowed - Invalid to add item stack request action for consume or create withou",
+                "xrefs": [
+                    260614480
+                ],
+                "codeAtFirstXref": "00 F8 31 91 E8 23 00 91 E3 83 00 91 A1 12 80 52",
+                "functionStartVA": 260614132,
+                "functionSignature": "FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 F3 03 08 AA"
+            },
+            {
+                "stringVA": 37323463,
+                "text": "Invalid negative ItemStackRequest stack size",
+                "xrefs": [
+                    215499084,
+                    215499844
+                ],
+                "codeAtFirstXref": "00 1C 0B 91 61 AC FA D0 21 48 02 91 A2 05 80 52"
+            },
+            {
+                "stringVA": 37361353,
+                "text": "ItemStackNetManagerBase::_isRequestActionAllowed - Unhandled item stack request action type",
+                "xrefs": [
+                    260614644
+                ],
+                "codeAtFirstXref": "00 24 1B 91 E8 23 00 91 E3 83 00 91 61 0B 80 52",
+                "functionStartVA": 260614132,
+                "functionSignature": "FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 F3 03 08 AA"
+            },
+            {
+                "stringVA": 37361445,
+                "text": "ItemStackNetManagerClient::addRequestAction() FAILED with clientRequestId: {} and requestAction {}",
+                "xrefs": [
+                    260633224
+                ],
+                "codeAtFirstXref": "00 94 1C 91 E8 E3 00 91 A3 C3 00 D1 41 0C 80 52"
+            },
+            {
+                "stringVA": 37513072,
+                "text": "ItemStackNetManagerServer::_handleRequestData - handledRequestActionFailed with result {}",
+                "xrefs": [
+                    260643456
+                ],
+                "codeAtFirstXref": "00 C0 1D 91 21 0B 80 52 A2 01 80 52 AC 4E 32 96"
+            }
+        ],
+        "containerManager": [
+            {
+                "stringVA": 38428983,
+                "text": "Invalid container type publisher in ContainerManagerModel",
+                "xrefs": [
+                    261460500,
+                    261460748,
+                    261477584
+                ],
+                "codeAtFirstXref": "08 DD 04 91 61 53 F9 B0 21 58 1C 91 63 53 F9 B0"
+            }
+        ],
+        "candidateSlotCountOffsets": []
+    }
+}

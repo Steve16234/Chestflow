@@ -11,9 +11,15 @@ namespace clange_me {
 // keys, so renaming one is a breaking config change. Bump `version` whenever a
 // field is added or removed; ConfigFile rewrites the file when it differs.
 struct ModConfig {
-    int version = 3;
+    int version = 4;
     bool enabled = true;
     bool dryRun = false;
+
+    // Which config/versions/<name>.json to load. Empty = autodetect by trying
+    // each profile's signatures against the loaded libminecraftpe.so.
+    // All game addresses live in that profile, not here, because they change
+    // with every Minecraft update.
+    std::string minecraftVersion;
 
     std::string buttonLabel = "Chest Sort";
     std::string buttonId = "chestflow.sort";
@@ -31,15 +37,6 @@ struct ModConfig {
     // Dev / bring-up switches.
     bool enablePacketProbe = false;
     std::string probeDumpFile = "packet_probe.log";
-
-    // libminecraftpe.so signatures for the game adapter. Empty means "not
-    // reverse engineered yet"; the adapter then refuses to install.
-    std::string currentContainerSignature;
-    std::string nearbyContainersSignature;
-    std::string moveItemSignature;
-    std::string itemIdSignature;
-    std::string displayNameSignature;
-    std::string colorSignature;
 };
 
 nlohmann::ordered_json makeDefaultConfigJson();
@@ -73,12 +70,7 @@ template <> struct pl::config::Schema<clange_me::ModConfig> {
         if (name == "enablePacketProbe") return {.title = "Enable Packet Probe", .description = "Dev only: hook the ItemStackRequest sender and dump arguments."};
         if (name == "probeDumpFile") return {.title = "Probe Dump File", .description = "Probe output file, relative to the mod data directory."};
 
-        if (name == "currentContainerSignature") return {.title = "Current Container Signature", .description = "Signature of the function that returns the open container."};
-        if (name == "nearbyContainersSignature") return {.title = "Nearby Containers Signature", .description = "Signature of the nearby container scan."};
-        if (name == "moveItemSignature") return {.title = "Move Item Signature", .description = "Signature of the slot move function."};
-        if (name == "itemIdSignature") return {.title = "Item ID Signature", .description = "Signature of the ItemStack item id accessor."};
-        if (name == "displayNameSignature") return {.title = "Display Name Signature", .description = "Signature of the ItemStack display name accessor."};
-        if (name == "colorSignature") return {.title = "Color Signature", .description = "Signature of the ItemStack color accessor."};
+        if (name == "minecraftVersion") return {.title = "Minecraft Version", .description = "Which versions/<name>.json to load. Empty = autodetect from signatures."};
         return {};
     }
 };
