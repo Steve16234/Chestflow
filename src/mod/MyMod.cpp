@@ -127,6 +127,20 @@ bool ClangeMeMod::enable() {
         if (!chestflow::probe::installContainerCloseProbe(dumpPath, closeSignature, closeRva)) {
             modLog().warn("ContainerClose probe not installed (no containerClose address for this version)");
         }
+        // addRequestAction: the client's own "append one action to the request
+        // under construction" entry point. Reusing it means we inherit
+        // clientRequestId sequencing and the server-side action constraints
+        // instead of re-serialising an ItemStackRequestPacket ourselves.
+        chestflow::probe::AddRequestActionShape addRequestShape;
+        addRequestShape.pendingRequestOffset = mProfile.offset("pendingRequest").value_or(-1);
+        addRequestShape.clientRequestIdOffset = mProfile.offset("clientRequestId").value_or(-1);
+        addRequestShape.actionTypeOffset = mProfile.offset("actionType").value_or(-1);
+        const auto addRequestSignature = mProfile.signature("addRequestAction").value_or(std::string{});
+        const auto addRequestRva = mProfile.rva("addRequestAction").value_or(0);
+        if (!chestflow::probe::installAddRequestActionProbe(dumpPath, addRequestSignature, addRequestRva,
+                                                            addRequestShape)) {
+            modLog().warn("addRequestAction probe not installed (no address for this version)");
+        }
     }
     return true;
 }

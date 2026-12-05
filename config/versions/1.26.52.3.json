@@ -4,7 +4,11 @@
         "offsets: measured in IDA/llvm-objdump on THIS build - still null.",
         "rvas: packet constructor/handler anchors found by tools/build_profile.py",
         "      (see docs/RE_1.26.52.3.md). These are observation points for the",
-        "      probe, not yet verified enough to drive container edits."
+        "      probe, not yet verified enough to drive container edits.",
+        "addRequestAction / endRequest were decompiled in IDA (slices under .analysis/)",
+        "      and are verified: addRequestAction appends one action to the request",
+        "      under construction, endRequest flushes it. pendingRequest/clientRequestId/",
+        "      actionType are the offsets the probe uses to interpret the dump."
     ],
     "version": "1.26.52.3",
     "module": "libminecraftpe.so",
@@ -17,7 +21,10 @@
         "itemStride": null,
         "itemCount": null,
         "itemIdPtr": null,
-        "itemNetId": null
+        "itemNetId": null,
+        "pendingRequest": "0x60",
+        "clientRequestId": "0x08",
+        "actionType": "0x08"
     },
     "signatures": {
         "clientInstance": "",
@@ -31,7 +38,9 @@
         "containerOpen": 203793136,
         "containerClose": 203778268,
         "sendRequest": 201219056,
-        "responseHandler": 201240632
+        "responseHandler": 201240632,
+        "addRequestAction": 260630500,
+        "endRequest": 260628920
     },
     "hints": {
         "containerOpenPacket": [

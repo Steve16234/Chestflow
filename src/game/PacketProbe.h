@@ -60,13 +60,32 @@ bool installContainerOpenProbe(const std::filesystem::path &dumpPath, std::strin
 bool installContainerCloseProbe(const std::filesystem::path &dumpPath, std::string_view signature,
                                 uintptr_t rva);
 
+// Offsets the addRequestAction dump uses to interpret the captured objects.
+// All -1 = dump raw pointers only. They come from the version profile so no
+// structure layout is baked into the binary.
+struct AddRequestActionShape {
+    int pendingRequestOffset = -1;  // this + N     -> ItemStackRequest* being built
+    int clientRequestIdOffset = -1; // request + N  -> int (must increase per request)
+    int actionTypeOffset = -1;      // action + N   -> uint8_t ItemStackRequestActionType
+};
+
+// Installs the ItemStackNetManagerClient::addRequestAction probe: the point where
+// the client appends one action to the request it is building. This is the path
+// the sorter reuses instead of serialising an ItemStackRequestPacket itself:
+// the client owns clientRequestId sequencing and the server-side constraints.
+bool installAddRequestActionProbe(const std::filesystem::path &dumpPath,
+                                  std::string_view signature, uintptr_t rva,
+                                  AddRequestActionShape shape);
+
 void removeSendProbe();
 void removeResponseProbe();
 void removeContainerProbes();
+void removeAddRequestActionProbe();
 void removeAll();
 
 bool sendProbeInstalled();
 bool responseProbeInstalled();
+bool addRequestActionProbeInstalled();
 
 // Last captured request. Safe to read from another thread.
 CapturedRequest lastRequest();
@@ -74,5 +93,6 @@ CapturedRequest lastContainerOpen();
 
 // Address the send probe resolved to (0 when unresolved) - handy in logs.
 uintptr_t sendProbeAddress();
+uintptr_t addRequestActionProbeAddress();
 
 } // namespace chestflow::probe

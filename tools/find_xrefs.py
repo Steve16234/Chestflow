@@ -115,7 +115,7 @@ def main():
 
             # Decode ADRP pages vectorised (keep everything in int64).
             w = words[idxs].astype(np.int64)
-            immlo = (w >> 22) & 3
+            immlo = (w >> 29) & 3
             immhi = (w >> 5) & 0x7FFFF
             imm = (immhi << 2) | immlo
             imm = np.where((imm & (1 << 20)) != 0, imm - (1 << 21), imm)

@@ -40,6 +40,9 @@ ProbeState gSend{.name = "send"};
 ProbeState gResponse{.name = "response"};
 ProbeState gContainerOpen{.name = "containerOpen"};
 ProbeState gContainerClose{.name = "containerClose"};
+ProbeState gAddRequestAction{.name = "addRequestAction"};
+
+AddRequestActionShape gAddRequestShape;
 
 std::mutex &captureMutex() { return gSend.mutex; } // all states share one lock
 
@@ -210,7 +213,83 @@ void record(ProbeState &state, std::mutex &mutex, const uintptr_t (&args)[kDumpA
     appendDump(state.dumpPath, oss.str());
 }
 
-// AArch64 passes the first eight arguments in x0..x7, so a plain 8-parameter
+// The addRequestAction dump is the one that has to follow pointers, because the
+// interesting state is not in the arguments but behind `this`:
+//
+//   this + pendingRequestOffset      -> ItemStackRequest* under construction
+//   request + clientRequestIdOffset  -> int, must increase per request or the
+//                                       server drops it
+//   action + actionTypeOffset        -> ItemStackRequestActionType (1 byte)
+//
+// Only offsets present in the version profile are followed, so a profile
+// without them still produces a usable raw dump.
+void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
+    std::lock_guard<std::mutex> lock(captureMutex());
+
+    auto &captured = gAddRequestAction.captured;
+    captured.captured = true;
+    ++captured.count;
+    captured.senderPtr = args[0];
+    captured.packetPtr = args[1];
+    captured.x0 = args[0];
+    captured.x1 = args[1];
+    captured.x2 = args[2];
+    captured.x3 = args[3];
+    captured.x4 = args[4];
+    captured.x5 = args[5];
+    captured.x6 = args[6];
+    captured.x7 = args[7];
+
+    if (captured.count > kMaxDumps) {
+        return;
+    }
+
+    std::ostringstream oss;
+    oss << "=== addRequestAction probe #" << captured.count << " @0x" << std::hex
+        << gAddRequestAction.address.load() << " ===\n"
+        << "x0(this)=0x" << args[0] << " x1=0x" << args[1] << " x2=0x" << args[2]
+        << " x3=0x" << args[3] << "\n";
+
+    if (gAddRequestShape.pendingRequestOffset >= 0) {
+        const auto slot = static_cast<uintptr_t>(gAddRequestShape.pendingRequestOffset);
+        if (isReadable(args[0] + slot, sizeof(uintptr_t))) {
+            const auto request = *reinterpret_cast<const uintptr_t *>(args[0] + slot);
+            oss << "pending request (this+0x" << std::hex << slot << ")=0x" << request;
+            if (gAddRequestShape.clientRequestIdOffset >= 0 &&
+                isReadable(request + gAddRequestShape.clientRequestIdOffset, sizeof(int))) {
+                oss << " clientRequestId(+)=" << std::dec
+                    << *reinterpret_cast<const int *>(
+                           request + gAddRequestShape.clientRequestIdOffset);
+            }
+            oss << "\n";
+            captured.hexDump = isReadable(request, 0x40) ? hexDumpOf(request, 0x40) : std::string{};
+            if (!captured.hexDump.empty()) {
+                oss << "pending request dump:\n" << captured.hexDump;
+            }
+        }
+    }
+
+    // Which argument is the action object is what this probe is meant to settle,
+    // so both candidates are dumped with their type byte.
+    for (int index = 1; index <= 2; ++index) {
+        const auto pointer = args[index];
+        if (!isReadable(pointer, 0x20)) {
+            continue;
+        }
+        oss << "arg" << index << "=0x" << std::hex << pointer;
+        if (gAddRequestShape.actionTypeOffset >= 0 &&
+            isReadable(pointer + gAddRequestShape.actionTypeOffset, 1)) {
+            oss << " type(+" << std::hex << gAddRequestShape.actionTypeOffset << ")=" << std::dec
+                << static_cast<int>(*reinterpret_cast<const unsigned char *>(
+                       pointer + gAddRequestShape.actionTypeOffset));
+        }
+        oss << "\n" << hexDumpOf(pointer, 0x40);
+    }
+
+    log().info("{}", oss.str());
+    appendDump(gAddRequestAction.dumpPath, oss.str());
+}
+
 // function is a valid detour body for a callee of that shape. Returning
 // uintptr_t keeps x0 intact for callers that use the result; void callers
 // ignore it. (Structs returned by value in x0/x1 are not forwarded - none of
@@ -263,6 +342,19 @@ uintptr_t containerCloseDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr
                              uintptr_t, uintptr_t, uintptr_t, uintptr_t);
     if (gContainerClose.original) {
         return reinterpret_cast<Fn>(gContainerClose.original)(a0, a1, a2, a3, a4, a5, a6, a7);
+    }
+    return 0;
+}
+
+uintptr_t addRequestActionDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                                 uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    recordAddRequest(args);
+
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    if (gAddRequestAction.original) {
+        return reinterpret_cast<Fn>(gAddRequestAction.original)(a0, a1, a2, a3, a4, a5, a6, a7);
     }
     return 0;
 }
@@ -378,8 +470,19 @@ bool installContainerCloseProbe(const std::filesystem::path &dumpPath, std::stri
                    reinterpret_cast<pl::memory::FuncPtr>(&containerCloseDetour), dumpPath);
 }
 
-void removeSendProbe() { uninstall(gSend, captureMutex()); }
+bool installAddRequestActionProbe(const std::filesystem::path &dumpPath,
+                                  std::string_view signature, uintptr_t rva,
+                                  AddRequestActionShape shape) {
+    if (signature.empty() && rva == 0) {
+        log().warn("addRequestAction probe: no signature/rva in the version profile; not installed");
+        return false;
+    }
+    gAddRequestShape = shape;
+    return install(gAddRequestAction, signature, rva, "libminecraftpe.so",
+                   reinterpret_cast<pl::memory::FuncPtr>(&addRequestActionDetour), dumpPath);
+}
 
+void removeSendProbe() { uninstall(gSend, captureMutex()); }
 void removeResponseProbe() { uninstall(gResponse, captureMutex()); }
 
 void removeContainerProbes() {
@@ -387,15 +490,20 @@ void removeContainerProbes() {
     uninstall(gContainerClose, captureMutex());
 }
 
+void removeAddRequestActionProbe() { uninstall(gAddRequestAction, captureMutex()); }
+
 void removeAll() {
     removeSendProbe();
     removeResponseProbe();
     removeContainerProbes();
+    removeAddRequestActionProbe();
 }
 
 bool sendProbeInstalled() { return gSend.hook.installed(); }
 
 bool responseProbeInstalled() { return gResponse.hook.installed(); }
+
+bool addRequestActionProbeInstalled() { return gAddRequestAction.hook.installed(); }
 
 CapturedRequest lastRequest() {
     std::lock_guard<std::mutex> lock(captureMutex());
@@ -408,5 +516,7 @@ CapturedRequest lastContainerOpen() {
 }
 
 uintptr_t sendProbeAddress() { return gSend.address.load(); }
+
+uintptr_t addRequestActionProbeAddress() { return gAddRequestAction.address.load(); }
 
 } // namespace chestflow::probe
