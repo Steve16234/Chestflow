@@ -44,6 +44,11 @@ struct CapturedRequest {
     void reset() { *this = CapturedRequest{}; }
 };
 
+// Initialises the probe logger to append to `logFile` as well as logcat. Call
+// this once during mod load so probe messages land in the same file as the
+// mod's own log.
+void initLogFile(const std::filesystem::path &logFile);
+
 // Installs the send probe. `dumpPath` receives an appended text dump of every
 // capture (pass an empty path to only log through the SDK logger).
 bool installSendProbe(const std::filesystem::path &dumpPath = {});

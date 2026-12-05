@@ -1,4 +1,4 @@
-﻿#include "game/PacketProbe.h"
+#include "game/PacketProbe.h"
 
 #include <atomic>
 #include <cstdio>
@@ -8,12 +8,17 @@
 #include <sstream>
 #include <string_view>
 
-#include <pl/Logger.hpp>
+#include "util/FileLogger.h"
 
 namespace chest_sorter::probe {
 namespace {
 
-pl::log::Logger &log() { return pl::log::Logger::getOrCreate("ChestProbe"); }
+// Writes to both logcat and the mod's log file. Initialised by enable() with
+// the same file the mod logger uses, so all messages land in one place.
+FileLogger &log() {
+    static FileLogger instance;
+    return instance;
+}
 
 // Only the first captures are interesting; after that a probe would just spam
 // logcat every time the player touches a chest.
@@ -301,6 +306,10 @@ void uninstall(ProbeState &state, std::mutex &mutex) {
 }
 
 } // namespace
+
+void initLogFile(const std::filesystem::path &logFile) {
+    log().init("ChestProbe", logFile);
+}
 
 bool installSendProbe(const std::filesystem::path &dumpPath) {
     return install(gSend, kSendSignature, kSendRva, "libminecraftpe.so",

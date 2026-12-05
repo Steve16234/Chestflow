@@ -8,6 +8,7 @@
 #include <pl/ModMenu.hpp>
 
 #include "game/PacketProbe.h"
+#include "util/FileLogger.h"
 
 namespace clange_me {
 namespace {
@@ -30,8 +31,15 @@ chest_sorter::core::Json defaultRulesJson() {
     return rules;
 }
 
-} // namespace
+// Every line goes to logcat AND to a file inside the mod's storage directory,
+// so logs can be read without adb. Initialised in load() once the data dir is
+// known. The probe shares the same file.
+chest_sorter::FileLogger &modLog() {
+    static chest_sorter::FileLogger logger;
+    return logger;
+}
 
+} // namespace
 
 ClangeMeMod &ClangeMeMod::instance() {
     static ClangeMeMod instance;
@@ -42,7 +50,6 @@ ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool ClangeMeMod::load() {
     auto &self = getSelf();
-    self.getLogger().debug("Loading chest sorter...");
 
     std::error_code ec;
     std::filesystem::create_directories(self.getDataDir(), ec);
@@ -56,27 +63,35 @@ bool ClangeMeMod::load() {
         return false;
     }
 
+    // Point the file logger at <mod storage>/data/chestflow.log. Before this,
+    // lines go to logcat only, so init failures above are still visible there.
+    const auto logFile = self.getDataDir() / "chestflow.log";
+    modLog().init(self.getName().empty() ? "Chestflow" : self.getName(), logFile);
+    chest_sorter::probe::initLogFile(logFile);
+    modLog().info("Log file: {}", logFile.string());
+
     mConfigFile.emplace();
     if (!mConfigFile->load()) {
-        self.getLogger().warn("Failed to load typed config");
+        modLog().warn("Failed to load typed config");
         return false;
     }
     mConfig = mConfigFile->value();
     reloadSettings();
+    modLog().info("Loaded (version {}, enabled={})", mConfig.version, mConfig.enabled);
     return true;
 }
 
 bool ClangeMeMod::enable() {
     auto &self = getSelf();
-    self.getLogger().debug("Enabling chest sorter...");
+    modLog().debug("Enabling chest sorter...");
     if (!mConfig.enabled) {
-        self.getLogger().info("Chest sorter disabled by config");
+        modLog().info("Chest sorter disabled by config");
         return true;
     }
 
     reloadSettings();
     if (!registerUi()) {
-        self.getLogger().warn("Mod Menu UI registration failed; button will not be available");
+        modLog().warn("Mod Menu UI registration failed; button will not be available");
     }
     if (mConfig.enablePacketProbe) {
         // Dump next to the mod's data files so it can be pulled off the device
@@ -84,26 +99,26 @@ bool ClangeMeMod::enable() {
         const auto dumpPath = self.getDataDir() /
                               (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
         if (!chest_sorter::probe::installSendProbe(dumpPath)) {
-            self.getLogger().warn("Send probe could not be installed");
+            modLog().warn("Send probe could not be installed");
         }
         // The response probe tells us whether the local server accepted a
         // request, which is the acceptance criterion for the move path.
         if (!chest_sorter::probe::installResponseProbe(dumpPath)) {
-            self.getLogger().warn("Response probe could not be installed");
+            modLog().warn("Response probe could not be installed");
         }
     }
     return true;
 }
 
 bool ClangeMeMod::disable() {
-    getSelf().getLogger().debug("Disabling chest sorter...");
+    modLog().debug("Disabling chest sorter...");
     unregisterUi();
     chest_sorter::probe::removeAll();
     return true;
 }
 
 bool ClangeMeMod::unload() {
-    getSelf().getLogger().debug("Unloading chest sorter...");
+    modLog().debug("Unloading chest sorter...");
     unregisterUi();
     chest_sorter::probe::removeAll();
     mConfigFile.reset();
@@ -113,6 +128,7 @@ bool ClangeMeMod::unload() {
 void ClangeMeMod::setContainerOpen(bool open) {
     const bool previous = mContainerOpen.exchange(open);
     if (previous != open) {
+        modLog().debug("Container {}; button {}", open ? "opened" : "closed", open ? "shown" : "hidden");
         refreshButtonVisibility();
     }
 }
@@ -202,7 +218,6 @@ void ClangeMeMod::refreshButtonVisibility() {
 
 void ClangeMeMod::reloadSettings() {
     std::lock_guard<std::mutex> lock(mSettingsMutex);
-    auto &logger = getSelf().getLogger();
 
     chest_sorter::core::Json rules;
     if (mConfig.useRulesFile) {
@@ -210,11 +225,11 @@ void ClangeMeMod::reloadSettings() {
         std::string error;
         rules = chest_sorter::core::loadRulesFile(path, error);
         if (!error.empty()) {
-            logger.warn("{}", error);
+            modLog().warn("{}", error);
             rules = defaultRulesJson();
             if (const auto saveError = chest_sorter::core::saveRulesFile(path, rules);
                 !saveError.empty()) {
-                logger.warn("{}", saveError);
+                modLog().warn("{}", saveError);
             }
         }
     } else {
@@ -232,13 +247,13 @@ void ClangeMeMod::reloadSettings() {
     mSettings.maxMoves = std::min(mSettings.maxMoves, std::max(0, mConfig.maxMovesPerClick));
 
     for (const auto &problem : chest_sorter::core::validateSettings(mSettings)) {
-        logger.warn("Rules: {}", problem);
+        modLog().warn("Rules: {}", problem);
     }
 }
 
 void ClangeMeMod::handleSortClick() {
     if (mSorting.exchange(true)) {
-        getSelf().getLogger().warn("Sort already running");
+        modLog().warn("Sort already running");
         return;
     }
     refreshButtonVisibility();
@@ -248,9 +263,8 @@ void ClangeMeMod::handleSortClick() {
 }
 
 void ClangeMeMod::runSort() {
-    auto &logger = getSelf().getLogger();
     if (!mGameBridge || !mGameBridge->available()) {
-        logger.warn("No game adapter installed. The core is ready, but signatures for libminecraftpe.so still need to be implemented.");
+        modLog().warn("No game adapter installed. The core is ready, but signatures for libminecraftpe.so still need to be implemented.");
         return;
     }
 
@@ -263,38 +277,38 @@ void ClangeMeMod::runSort() {
     chest_sorter::core::ContainerSnapshot current;
     std::string error;
     if (!mGameBridge->getOpenContainer(current, error)) {
-        logger.warn("Cannot read open container: {}", error);
+        modLog().warn("Cannot read open container: {}", error);
         return;
     }
 
     std::vector<chest_sorter::core::ContainerSnapshot> nearby;
     if (!mGameBridge->scanNearbyContainers(settings.radius, settings.includeBarrels,
                                            settings.includeShulkerBoxes, nearby, error)) {
-        logger.warn("Cannot scan nearby containers: {}", error);
+        modLog().warn("Cannot scan nearby containers: {}", error);
         return;
     }
 
     const auto plan = chest_sorter::core::buildPlan(current, nearby, settings);
-    logger.info("{}", plan.summary);
+    modLog().info("{}", plan.summary);
     for (const auto &warning : plan.warnings) {
-        logger.warn("{}", warning);
+        modLog().warn("{}", warning);
     }
 
     if (mConfig.dryRun) {
-        logger.info("Dry run: no container changes applied");
+        modLog().info("Dry run: no container changes applied");
         return;
     }
 
     int succeeded = 0;
     for (const auto &move : plan.moves) {
         if (!mGameBridge->executeMove(move, error)) {
-            logger.warn("Move failed {}:{} -> {}:{}: {}", move.fromContainerId, move.fromSlot,
-                        move.toContainerId, move.toSlot, error);
+            modLog().warn("Move failed {}:{} -> {}:{}: {}", move.fromContainerId, move.fromSlot,
+                          move.toContainerId, move.toSlot, error);
             continue;
         }
         ++succeeded;
     }
-    logger.info("Applied {} move(s)", succeeded);
+    modLog().info("Applied {} move(s)", succeeded);
 }
 
 } // namespace clange_me
