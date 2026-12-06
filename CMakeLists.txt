@@ -20,7 +20,13 @@ include(FetchContent)
 FetchContent_Declare(
     preloader_android
     GIT_REPOSITORY https://github.com/LiteLDev/preloader-android.git
-    GIT_TAG 0.2.2
+    # Must match the commit the LeviLauncher app builds (its
+    # app/src/main/cpp/preloader submodule). pl::modmenu::ModuleInfo/ButtonInfo
+    # are passed across the library boundary by value, so a header mismatch lets
+    # the launcher read fields past the end of our struct and it crashes inside
+    # registerModule (SIGSEGV at 0x10). cc08b40 adds ModuleInfo::onKeybind and the
+    # larger ButtonInfo; the 0.2.2 tag does not have them.
+    GIT_TAG cc08b40a31471d3e2dedb267f5f17b28da2b0604
     SOURCE_SUBDIR cmake/preloader-sdk
 )
 FetchContent_Declare(
