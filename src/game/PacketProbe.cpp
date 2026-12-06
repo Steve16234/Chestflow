@@ -92,6 +92,35 @@ bool isReadable(uintptr_t address, size_t length) {
     return false;
 }
 
+// Permission string ("rw-p", "r--p", ...) of the mapping holding `address`, or
+// "?" when it is unmapped. Diagnostic only: it explains a skipped dump without
+// risking a SIGSEGV.
+std::string permsAt(uintptr_t address) {
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) {
+        return "?";
+    }
+    std::string line;
+    while (std::getline(maps, line)) {
+        std::istringstream fields(line);
+        std::string range;
+        std::string perms;
+        if (!(fields >> range >> perms)) {
+            continue;
+        }
+        const auto dash = range.find('-');
+        if (dash == std::string::npos) {
+            continue;
+        }
+        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
+        const auto stop = static_cast<uintptr_t>(std::strtoull(range.substr(dash + 1).c_str(), nullptr, 16));
+        if (address >= start && address < stop) {
+            return perms;
+        }
+    }
+    return "?";
+}
+
 // Load bias of a mapped shared object: mapping start minus file offset, which
 // is the value the linker used as base when relocating the ELF.
 uintptr_t locateModuleBase(std::string_view moduleName) {
@@ -254,38 +283,42 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
 
     if (gAddRequestShape.pendingRequestOffset >= 0) {
         const auto slot = static_cast<uintptr_t>(gAddRequestShape.pendingRequestOffset);
+        oss << "pending-request slot (this+0x" << std::hex << slot
+            << ") perms=" << permsAt(args[0] + slot);
         if (isReadable(args[0] + slot, sizeof(uintptr_t))) {
             const auto request = *reinterpret_cast<const uintptr_t *>(args[0] + slot);
-            oss << "pending request (this+0x" << std::hex << slot << ")=0x" << request;
+            oss << " -> 0x" << request;
             if (gAddRequestShape.clientRequestIdOffset >= 0 &&
                 isReadable(request + gAddRequestShape.clientRequestIdOffset, sizeof(int))) {
-                oss << " clientRequestId(+)=" << std::dec
+                oss << " clientRequestId=" << std::dec
                     << *reinterpret_cast<const int *>(
                            request + gAddRequestShape.clientRequestIdOffset);
             }
             oss << "\n";
-            captured.hexDump = isReadable(request, 0x40) ? hexDumpOf(request, 0x40) : std::string{};
-            if (!captured.hexDump.empty()) {
-                oss << "pending request dump:\n" << captured.hexDump;
+            if (isReadable(request, 0x40)) {
+                oss << "pending request dump:\n" << hexDumpOf(request, 0x40);
             }
+        } else {
+            oss << " (slot unreadable)\n";
         }
     }
 
-    // Which argument is the action object is what this probe is meant to settle,
-    // so both candidates are dumped with their type byte.
+    // Argument roles, verified by disassembling the single caller at 0x10047AF4
+    // and the value-type builder at 0xF886590:
+    //   x1 -> ItemStackRequestId (16 bytes: tag 0x13015DF0 at +0, int id at +8)
+    //   x2 -> the ItemStackRequestAction (its type byte lives at +0x08)
     for (int index = 1; index <= 2; ++index) {
         const auto pointer = args[index];
-        if (!isReadable(pointer, 0x20)) {
-            continue;
+        oss << "arg" << index << "=0x" << std::hex << pointer << " perms=" << permsAt(pointer);
+        const bool readable = isReadable(pointer, 0x40);
+        if (readable) {
+            oss << " byte(+0x8)=" << std::dec
+                << static_cast<int>(*reinterpret_cast<const unsigned char *>(pointer + 0x08));
         }
-        oss << "arg" << index << "=0x" << std::hex << pointer;
-        if (gAddRequestShape.actionTypeOffset >= 0 &&
-            isReadable(pointer + gAddRequestShape.actionTypeOffset, 1)) {
-            oss << " type(+" << std::hex << gAddRequestShape.actionTypeOffset << ")=" << std::dec
-                << static_cast<int>(*reinterpret_cast<const unsigned char *>(
-                       pointer + gAddRequestShape.actionTypeOffset));
+        oss << (readable ? "\n" : " (unreadable)\n");
+        if (readable) {
+            oss << hexDumpOf(pointer, 0x40);
         }
-        oss << "\n" << hexDumpOf(pointer, 0x40);
     }
 
     log().info("{}", oss.str());
