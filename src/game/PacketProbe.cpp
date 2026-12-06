@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "util/FileLogger.h"
@@ -28,6 +29,14 @@ FileLogger &log() {
 
 // Only the first captures are interesting; after that a probe would just spam
 // logcat every time the player touches a chest.
+// Android arm64 heap pointers carry a top-byte tag (TBI). The CPU ignores that
+// byte when dereferencing, but /proc/self/maps lists untagged ranges and
+// pread(/proc/self/mem) takes a byte offset that is never untagged - which is
+// why 0xb4000070... looked "unmapped" in the earlier logs.
+constexpr uintptr_t kPointerTagMask = 0x00FFFFFFFFFFFFFFULL;
+
+uintptr_t untag(uintptr_t pointer) { return pointer & kPointerTagMask; }
+
 constexpr unsigned long long kMaxDumps = 16;
 constexpr size_t kDumpBytes = 256;
 constexpr size_t kDumpArgs = 8;
@@ -61,6 +70,7 @@ std::mutex &captureMutex() { return gSend.mutex; } // all states share one lock
 // mapping. Dumping a bogus pointer would otherwise kill the game with a
 // SIGSEGV, which is much harder to diagnose than a skipped dump.
 bool isReadable(uintptr_t address, size_t length) {
+    address = untag(address);
     if (address == 0) {
         return false;
     }
@@ -101,6 +111,7 @@ bool isReadable(uintptr_t address, size_t length) {
 // "?" when it is unmapped. Diagnostic only: it explains a skipped dump without
 // risking a SIGSEGV.
 std::string permsAt(uintptr_t address) {
+    address = untag(address);
     std::ifstream maps("/proc/self/maps");
     if (!maps) {
         return "?";
@@ -124,6 +135,41 @@ std::string permsAt(uintptr_t address) {
         }
     }
     return "?";
+}
+
+// Closest mapped ranges below and above `address`, for pointers that the maps
+// file does not list. Tells us whether the value is merely mistyped or really
+// lives outside this address space.
+std::string nearestMappings(uintptr_t address) {
+    address = untag(address);
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) {
+        return "maps unreadable";
+    }
+    uintptr_t bestBelow = 0;
+    uintptr_t bestAbove = ~uintptr_t{0};
+    std::string line;
+    while (std::getline(maps, line)) {
+        std::istringstream fields(line);
+        std::string range;
+        if (!(fields >> range)) {
+            continue;
+        }
+        const auto dash = range.find('-');
+        if (dash == std::string::npos) {
+            continue;
+        }
+        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
+        if (start < address && start > bestBelow) {
+            bestBelow = start;
+        }
+        if (start > address && start < bestAbove) {
+            bestAbove = start;
+        }
+    }
+    std::ostringstream out;
+    out << "prev=0x" << std::hex << bestBelow << " next=0x" << bestAbove;
+    return out.str();
 }
 
 // Load bias of a mapped shared object: mapping start minus file offset, which
@@ -186,21 +232,63 @@ std::string hexDumpOfBuffer(const unsigned char *bytes, size_t length, uintptr_t
 
 std::string hexDumpOf(uintptr_t address, size_t length) {
     std::vector<unsigned char> buffer(length);
-    std::memcpy(buffer.data(), reinterpret_cast<const void *>(address), length);
+    std::memcpy(buffer.data(), reinterpret_cast<const void *>(untag(address)), length);
     return hexDumpOfBuffer(buffer.data(), length, address);
 }
 
-// Reads memory through /proc/self/mem. Unlike a plain dereference this cannot
-// fault: an unmapped address simply fails the read with EFAULT, so the probe can
-// try arbitrary pointers (register values included) without killing the game.
+// Reads memory without ever trusting the address with a plain dereference.
+//
+// Three strategies, cheapest first, because none of them works everywhere:
+//   1. pread /proc/self/mem  - EFAULT instead of a fault, but SELinux can deny it
+//      (0.2.2 shipped with only this and every dump came back empty)
+//   2. process_vm_readv      - same guarantee, different permission check
+//   3. /proc/self/maps gate + memcpy - what worked before; only safe when the
+//      range is actually known to be readable
 bool readMemory(uintptr_t address, void *out, size_t length) {
-    const int fd = ::open("/proc/self/mem", O_RDONLY);
-    if (fd < 0) {
+    address = untag(address);
+    if (address == 0 || length == 0) {
         return false;
     }
-    const auto got = ::pread(fd, out, length, static_cast<off_t>(address));
-    ::close(fd);
-    return got == static_cast<ssize_t>(length);
+
+    if (const int fd = ::open("/proc/self/mem", O_RDONLY); fd >= 0) {
+        const auto got = ::pread(fd, out, length, static_cast<off_t>(address));
+        ::close(fd);
+        if (got == static_cast<ssize_t>(length)) {
+            return true;
+        }
+    }
+
+    struct iovec local{.iov_base = out, .iov_len = length};
+    struct iovec remote{.iov_base = reinterpret_cast<void *>(address), .iov_len = length};
+    if (::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(length)) {
+        return true;
+    }
+
+    return isReadable(address, length) &&
+           (std::memcpy(out, reinterpret_cast<const void *>(address), length), true);
+}
+
+// One-shot report of which read strategies work for `address`. /proc/self/mem
+// being denied on some launcher builds is why 0.2.2 lost every dump, so the
+// probe states it explicitly instead of leaving it to guesswork.
+std::string describeReadStrategies(uintptr_t address) {
+    address = untag(address);
+    std::ostringstream out;
+    unsigned char byte = 0;
+
+    bool memOk = false;
+    if (const int fd = ::open("/proc/self/mem", O_RDONLY); fd >= 0) {
+        memOk = ::pread(fd, &byte, 1, static_cast<off_t>(address)) == 1;
+        ::close(fd);
+    }
+    out << "mem=" << (memOk ? "ok" : "fail");
+
+    struct iovec local{.iov_base = &byte, .iov_len = 1};
+    struct iovec remote{.iov_base = reinterpret_cast<void *>(address), .iov_len = 1};
+    const auto vmRead = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+    out << " vm=" << (vmRead == 1 ? "ok" : "fail");
+    out << " maps=" << (isReadable(address, 1) ? "ok" : "fail");
+    return out.str();
 }
 
 std::string hexDumpSafe(uintptr_t address, size_t length) {
@@ -312,6 +400,12 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
         << gAddRequestAction.address.load() << " ===\n"
         << "x0(this)=0x" << args[0] << " x1=0x" << args[1] << " x2=0x" << args[2]
         << " x3=0x" << args[3] << "\n";
+    if (captured.count == 1) {
+        // Which read paths this build of the launcher allows, for `this` and for
+        // a stack pointer: they differ, and that is exactly what broke 0.2.2.
+        oss << "read strategies: this(" << describeReadStrategies(args[0]) << ") arg1("
+            << describeReadStrategies(args[1]) << ")\n";
+    }
 
     // Everything below reads through /proc/self/mem, so a register value that is
     // not a pointer (x2 may hold a small by-value struct) fails the read instead
@@ -344,7 +438,11 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
     //         is what this dump is meant to settle
     for (int index = 1; index <= 2; ++index) {
         const auto pointer = args[index];
-        oss << "arg" << index << "=0x" << std::hex << pointer << " perms=" << permsAt(pointer);
+        const auto perms = permsAt(pointer);
+        oss << "arg" << index << "=0x" << std::hex << pointer << " perms=" << perms;
+        if (perms == "?") {
+            oss << " (" << nearestMappings(pointer) << ")";
+        }
         unsigned char typeByte = 0;
         if (readMemory(pointer + 0x08, &typeByte, 1)) {
             oss << " byte(+0x8)=" << std::dec << static_cast<int>(typeByte);
