@@ -96,6 +96,12 @@
             "default": "packet_probe.log",
             "title": "Probe Dump File",
             "description": "Probe output file, relative to the mod data directory."
+        },
+        "enableModMenu": {
+            "type": "boolean",
+            "default": false,
+            "title": "Enable Mod Menu UI",
+            "description": "Register the HUD button. Leave off if the launcher's Mod Menu bridge faults on registration."
         }
     },
     "title": "Chestflow Config",

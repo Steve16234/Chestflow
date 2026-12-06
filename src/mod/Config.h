@@ -11,7 +11,7 @@ namespace clange_me {
 // keys, so renaming one is a breaking config change. Bump `version` whenever a
 // field is added or removed; ConfigFile rewrites the file when it differs.
 struct ModConfig {
-    int version = 4;
+    int version = 5;
     bool enabled = true;
     bool dryRun = false;
 
@@ -37,6 +37,13 @@ struct ModConfig {
     // Dev / bring-up switches.
     bool enablePacketProbe = false;
     std::string probeDumpFile = "packet_probe.log";
+
+    // HUD button / Mod Menu registration. Off by default: the sorter does not
+    // need the overlay to work, and on some launcher builds
+    // pl::modmenu::registerModule faults inside libpreloader (SIGSEGV at 0x10
+    // from the Mod Menu bridge). Turn it on only once the bridge is verified
+    // against the installed launcher.
+    bool enableModMenu = false;
 };
 
 nlohmann::ordered_json makeDefaultConfigJson();
@@ -69,6 +76,7 @@ template <> struct pl::config::Schema<clange_me::ModConfig> {
 
         if (name == "enablePacketProbe") return {.title = "Enable Packet Probe", .description = "Dev only: hook the ItemStackRequest sender and dump arguments."};
         if (name == "probeDumpFile") return {.title = "Probe Dump File", .description = "Probe output file, relative to the mod data directory."};
+        if (name == "enableModMenu") return {.title = "Enable Mod Menu UI", .description = "Register the HUD button. Leave off if the launcher's Mod Menu bridge faults on registration."};
 
         if (name == "minecraftVersion") return {.title = "Minecraft Version", .description = "Which versions/<name>.json to load. Empty = autodetect from signatures."};
         return {};

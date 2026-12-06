@@ -1,5 +1,5 @@
 {
-    "version": 4,
+    "version": 5,
     "enabled": true,
     "dryRun": false,
     "minecraftVersion": "1.26.52.3",
@@ -13,6 +13,7 @@
     "maxMovesPerClick": 200,
     "useRulesFile": true,
     "rulesFileName": "rules.json",
-    "enablePacketProbe": false,
-    "probeDumpFile": "packet_probe.log"
+    "enablePacketProbe": true,
+    "probeDumpFile": "packet_probe.log",
+    "enableModMenu": false
 }

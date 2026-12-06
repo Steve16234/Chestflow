@@ -93,9 +93,6 @@ bool ClangeMeMod::enable() {
     }
 
     reloadSettings();
-    if (!registerUi()) {
-        modLog().warn("Mod Menu UI registration failed; button will not be available");
-    }
     if (mConfig.enablePacketProbe) {
         // Dump next to the mod's data files so it can be pulled off the device
         // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
@@ -141,6 +138,15 @@ bool ClangeMeMod::enable() {
                                                             addRequestShape)) {
             modLog().warn("addRequestAction probe not installed (no address for this version)");
         }
+    }
+
+    // UI registration runs last and is opt-in. The probe capture above is the
+    // part needed for bring-up; a Mod Menu bridge fault inside libpreloader
+    // would otherwise take the whole process down before any probe is installed.
+    if (!mConfig.enableModMenu) {
+        modLog().info("Mod Menu registration disabled (enableModMenu=false); no HUD button");
+    } else if (!registerUi()) {
+        modLog().warn("Mod Menu UI registration failed; button will not be available");
     }
     return true;
 }
