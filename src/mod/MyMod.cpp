@@ -53,21 +53,32 @@ ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 bool ClangeMeMod::load() {
     auto &self = getSelf();
 
+    // Bring-up breadcrumb. Until the file sink is initialised logcat is the only
+    // output, and this line is what distinguishes "the mod was never loaded"
+    // from "it loaded but could not write its log".
+    modLog().info("load() entered; dataDir={} configDir={}", self.getDataDir().string(),
+                  self.getConfigDir().string());
+
     std::error_code ec;
-    std::filesystem::create_directories(self.getDataDir(), ec);
-    if (ec) {
-        self.getLogger().error("Failed to create data directory {}: {}", self.getDataDir().string(), ec.message());
-        return false;
-    }
     std::filesystem::create_directories(self.getConfigDir(), ec);
     if (ec) {
-        self.getLogger().error("Failed to create config directory {}: {}", self.getConfigDir().string(), ec.message());
+        modLog().error("Failed to create config directory {}: {}", self.getConfigDir().string(),
+                       ec.message());
         return false;
     }
+    // The data directory is optional now: the log no longer depends on it, so a
+    // launcher build that does not expose <mod>/data must not stop the mod.
+    std::error_code dataEc;
+    std::filesystem::create_directories(self.getDataDir(), dataEc);
+    if (dataEc) {
+        modLog().warn("Could not create data directory {}: {}", self.getDataDir().string(),
+                      dataEc.message());
+    }
 
-    // Point the file logger at <mod storage>/data/chestflow.log. Before this,
-    // lines go to logcat only, so init failures above are still visible there.
-    const auto logFile = self.getDataDir() / "chestflow.log";
+    // Log next to config/ instead of inside data/. That directory is created by
+    // the launcher when the mod is installed, so the file is always somewhere
+    // the user can reach without adb.
+    const auto logFile = self.getConfigDir() / "chestflow.log";
     modLog().init(self.getName().empty() ? "Chestflow" : self.getName(), logFile);
     chestflow::probe::initLogFile(logFile);
     modLog().info("Log file: {}", logFile.string());
@@ -96,7 +107,7 @@ bool ClangeMeMod::enable() {
     if (mConfig.enablePacketProbe) {
         // Dump next to the mod's data files so it can be pulled off the device
         // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
-        const auto dumpPath = self.getDataDir() /
+        const auto dumpPath = self.getConfigDir() /
                               (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
         // Addresses come from the version profile only. Using a hardcoded RVA
         // from a different build would hook unrelated code.
