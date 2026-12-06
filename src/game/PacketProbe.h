@@ -67,6 +67,16 @@ struct AddRequestActionShape {
     int pendingRequestOffset = -1;  // this + N     -> ItemStackRequest* being built
     int clientRequestIdOffset = -1; // request + N  -> int (must increase per request)
     int actionTypeOffset = -1;      // action + N   -> uint8_t ItemStackRequestActionType
+    // ItemStackRequestActionTransferBase layout, verified by decompiling the
+    // shared write() at 0xF87A058 on 1.26.52.3 (see docs/RE_1.26.52.3.md):
+    int amountFlagOffset = -1;      // action + N   -> bool "has amount"
+    int amountOffset = -1;          // action + N   -> uint8_t amount
+    int descriptorOffset = -1;      // action + N   -> NetworkItemStackDescriptor
+    int descriptorNetIdFlagOffset = -1; // descriptor + N -> bool "has net id"
+    int descriptorNetIdOffset = -1; // descriptor + N -> uint32 ItemStackNetId
+    int slotOffset = -1;            // action + N   -> uint8_t slot
+    int netIdVariantOffset = -1;    // action + N   -> ItemStackNetIdVariant
+    int secondDescriptorFlagOffset = -1; // action + N -> bool "has second half"
 };
 
 // Installs the ItemStackNetManagerClient::addRequestAction probe: the point where
@@ -77,15 +87,28 @@ bool installAddRequestActionProbe(const std::filesystem::path &dumpPath,
                                   std::string_view signature, uintptr_t rva,
                                   AddRequestActionShape shape);
 
+// Installs the ItemStackNetManagerClient::_endRequest probe: the point where the
+// finished request is handed to the packet sender. Logging both ends of a move
+// shows the clientRequestId sequence and how many actions one user gesture makes.
+bool installEndRequestProbe(const std::filesystem::path &dumpPath, std::string_view signature,
+                             uintptr_t rva, AddRequestActionShape shape);
+
 void removeSendProbe();
 void removeResponseProbe();
 void removeContainerProbes();
 void removeAddRequestActionProbe();
+void removeEndRequestProbe();
 void removeAll();
 
 bool sendProbeInstalled();
 bool responseProbeInstalled();
 bool addRequestActionProbeInstalled();
+
+// Called from the container open/close hooks on the game thread when a real
+// ContainerOpenPacket/ContainerClosePacket is observed. `open` is true on open.
+// Keep the callback short and non-blocking: it runs inside a detour.
+using ContainerStateCallback = void (*)(bool open, void *userData);
+void setContainerStateCallback(ContainerStateCallback callback, void *userData);
 
 // Last captured request. Safe to read from another thread.
 CapturedRequest lastRequest();

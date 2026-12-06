@@ -38,12 +38,10 @@ struct ModConfig {
     bool enablePacketProbe = false;
     std::string probeDumpFile = "packet_probe.log";
 
-    // HUD button / Mod Menu registration. Off by default: the sorter does not
-    // need the overlay to work, and on some launcher builds
-    // pl::modmenu::registerModule faults inside libpreloader (SIGSEGV at 0x10
-    // from the Mod Menu bridge). Turn it on only once the bridge is verified
-    // against the installed launcher.
-    bool enableModMenu = false;
+    // The HUD button is registered when the player opens a container. It is
+    // on by default now that the SDK is pinned to the launcher's exact commit;
+    // set false to run without any Mod Menu UI.
+    bool enableModMenu = true;
 };
 
 nlohmann::ordered_json makeDefaultConfigJson();
@@ -76,7 +74,7 @@ template <> struct pl::config::Schema<clange_me::ModConfig> {
 
         if (name == "enablePacketProbe") return {.title = "Enable Packet Probe", .description = "Dev only: hook the ItemStackRequest sender and dump arguments."};
         if (name == "probeDumpFile") return {.title = "Probe Dump File", .description = "Probe output file, relative to the mod data directory."};
-        if (name == "enableModMenu") return {.title = "Enable Mod Menu UI", .description = "Register the HUD button. Leave off if the launcher's Mod Menu bridge faults on registration."};
+        if (name == "enableModMenu") return {.title = "Enable Mod Menu UI", .description = "Register the HUD sort button. It appears when a container is open."};
 
         if (name == "minecraftVersion") return {.title = "Minecraft Version", .description = "Which versions/<name>.json to load. Empty = autodetect from signatures."};
         return {};

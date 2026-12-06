@@ -152,60 +152,72 @@ bool ClangeMeMod::enable() {
     }
 
     reloadSettings();
+
+    // The HUD button is what the user taps to sort. Register it first so a
+    // container opened immediately after can show it.
+    if (!mConfig.enableModMenu) {
+        modLog().info("Mod Menu registration disabled (enableModMenu=false); no HUD button");
+    } else if (!registerUi()) {
+        modLog().warn("Mod Menu UI registration failed; button will not be available");
+    }
+
+    // Container open/close is the only way the mod learns that a chest is on
+    // screen. Required for the button visibility, so installed regardless of
+    // the debug probe switch. The callback runs on the game thread and only
+    // flips an atomic + re-registers the button.
+    chestflow::probe::setContainerStateCallback(&ClangeMeMod::onContainerState, nullptr);
+    const auto dumpPath = configDir() /
+                          (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
+    const auto openSignature = mProfile.signature("containerOpen").value_or(std::string{});
+    const auto openRva = mProfile.rva("containerOpen").value_or(0);
+    if (!chestflow::probe::installContainerOpenProbe(dumpPath, openSignature, openRva)) {
+        modLog().warn("ContainerOpen probe not installed (no containerOpen address for this version)");
+    }
+    const auto closeSignature = mProfile.signature("containerClose").value_or(std::string{});
+    const auto closeRva = mProfile.rva("containerClose").value_or(0);
+    if (!chestflow::probe::installContainerCloseProbe(dumpPath, closeSignature, closeRva)) {
+        modLog().warn("ContainerClose probe not installed (no containerClose address for this version)");
+    }
+
     if (mConfig.enablePacketProbe) {
-        // Dump next to the mod's data files so it can be pulled off the device
-        // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
-        const auto dumpPath = configDir() /
-                              (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
-        // Addresses come from the version profile only. Using a hardcoded RVA
-        // from a different build would hook unrelated code.
+        // Debug probes: addresses come from the version profile only. Using a
+        // hardcoded RVA from a different build would hook unrelated code.
         const auto sendSignature = mProfile.signature("sendRequest").value_or(std::string{});
         const auto sendRva = mProfile.rva("sendRequest").value_or(0);
         if (!chestflow::probe::installSendProbe(dumpPath, sendSignature, sendRva)) {
             modLog().warn("Send probe not installed (no sendRequest address for this version)");
         }
-        // The response probe tells us whether the local server accepted a
-        // request, which is the acceptance criterion for the move path.
         const auto responseSignature = mProfile.signature("responseHandler").value_or(std::string{});
         const auto responseRva = mProfile.rva("responseHandler").value_or(0);
         if (!chestflow::probe::installResponseProbe(dumpPath, responseSignature, responseRva)) {
             modLog().warn("Response probe not installed (no responseHandler address for this version)");
         }
-        // Container open/close: the only way the mod can learn that the player
-        // opened a chest, since the SDK exposes no such event.
-        const auto openSignature = mProfile.signature("containerOpen").value_or(std::string{});
-        const auto openRva = mProfile.rva("containerOpen").value_or(0);
-        if (!chestflow::probe::installContainerOpenProbe(dumpPath, openSignature, openRva)) {
-            modLog().warn("ContainerOpen probe not installed (no containerOpen address for this version)");
-        }
-        const auto closeSignature = mProfile.signature("containerClose").value_or(std::string{});
-        const auto closeRva = mProfile.rva("containerClose").value_or(0);
-        if (!chestflow::probe::installContainerCloseProbe(dumpPath, closeSignature, closeRva)) {
-            modLog().warn("ContainerClose probe not installed (no containerClose address for this version)");
-        }
-        // addRequestAction: the client's own "append one action to the request
-        // under construction" entry point. Reusing it means we inherit
-        // clientRequestId sequencing and the server-side action constraints
-        // instead of re-serialising an ItemStackRequestPacket ourselves.
+        // addRequestAction: reuse the client's own append-action entry point.
         chestflow::probe::AddRequestActionShape addRequestShape;
         addRequestShape.pendingRequestOffset = mProfile.offset("pendingRequest").value_or(-1);
         addRequestShape.clientRequestIdOffset = mProfile.offset("clientRequestId").value_or(-1);
         addRequestShape.actionTypeOffset = mProfile.offset("actionType").value_or(-1);
+        addRequestShape.amountFlagOffset = mProfile.offset("amountFlag").value_or(-1);
+        addRequestShape.amountOffset = mProfile.offset("amount").value_or(-1);
+        addRequestShape.descriptorOffset = mProfile.offset("descriptor").value_or(-1);
+        addRequestShape.descriptorNetIdFlagOffset = mProfile.offset("descriptorNetIdFlag").value_or(-1);
+        addRequestShape.descriptorNetIdOffset = mProfile.offset("descriptorNetId").value_or(-1);
+        addRequestShape.slotOffset = mProfile.offset("slot").value_or(-1);
+        addRequestShape.netIdVariantOffset = mProfile.offset("netIdVariant").value_or(-1);
+        addRequestShape.secondDescriptorFlagOffset = mProfile.offset("secondDescriptorFlag").value_or(-1);
         const auto addRequestSignature = mProfile.signature("addRequestAction").value_or(std::string{});
         const auto addRequestRva = mProfile.rva("addRequestAction").value_or(0);
         if (!chestflow::probe::installAddRequestActionProbe(dumpPath, addRequestSignature, addRequestRva,
-                                                            addRequestShape)) {
+                                                             addRequestShape)) {
             modLog().warn("addRequestAction probe not installed (no address for this version)");
         }
-    }
-
-    // UI registration runs last and is opt-in. The probe capture above is the
-    // part needed for bring-up; a Mod Menu bridge fault inside libpreloader
-    // would otherwise take the whole process down before any probe is installed.
-    if (!mConfig.enableModMenu) {
-        modLog().info("Mod Menu registration disabled (enableModMenu=false); no HUD button");
-    } else if (!registerUi()) {
-        modLog().warn("Mod Menu UI registration failed; button will not be available");
+        // _endRequest: the other end of the same request.
+        const auto endRequestSignature = mProfile.signature("endRequest").value_or(std::string{});
+        const auto endRequestRva = mProfile.rva("endRequest").value_or(0);
+        if (!chestflow::probe::installEndRequestProbe(dumpPath, endRequestSignature, endRequestRva,
+                                                       addRequestShape)) {
+            modLog().warn("endRequest probe not installed (no address for this version)");
+        }
     }
     return true;
 }
@@ -231,6 +243,11 @@ void ClangeMeMod::setContainerOpen(bool open) {
         modLog().debug("Container {}; button {}", open ? "opened" : "closed", open ? "shown" : "hidden");
         refreshButtonVisibility();
     }
+}
+
+void ClangeMeMod::onContainerState(bool open, void *userData) {
+    (void)userData;
+    instance().setContainerOpen(open);
 }
 
 bool ClangeMeMod::registerUi() {

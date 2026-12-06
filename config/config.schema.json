@@ -99,9 +99,9 @@
         },
         "enableModMenu": {
             "type": "boolean",
-            "default": false,
+            "default": true,
             "title": "Enable Mod Menu UI",
-            "description": "Register the HUD button. Leave off if the launcher's Mod Menu bridge faults on registration."
+            "description": "Register the HUD sort button. It appears when a container is open."
         }
     },
     "title": "Chestflow Config",

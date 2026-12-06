@@ -1,14 +1,16 @@
 {
     "_note": [
         "Profile for Minecraft PE 1.26.52.3 (arm64-v8a).",
-        "offsets: measured in IDA/llvm-objdump on THIS build - still null.",
+        "offsets: measured in IDA/llvm-objdump on THIS build.",
+        "  - pendingRequest / clientRequestId: ItemStackNetManagerClient and",
+        "    ItemStackRequest (decompiled _endRequest at 0xF88E1B8).",
+        "  - actionType / amountFlag / amount / descriptor / slot / netIdVariant /",
+        "    secondDescriptorFlag: ItemStackRequestActionTransferBase, decompiled",
+        "    from the write() shared by Take/Place at 0xF87A058.",
+        "  - localPlayer..itemNetId (container read path) are still null.",
         "rvas: packet constructor/handler anchors found by tools/build_profile.py",
         "      (see docs/RE_1.26.52.3.md). These are observation points for the",
-        "      probe, not yet verified enough to drive container edits.",
-        "addRequestAction / endRequest were decompiled in IDA (slices under .analysis/)",
-        "      and are verified: addRequestAction appends one action to the request",
-        "      under construction, endRequest flushes it. pendingRequest/clientRequestId/",
-        "      actionType are the offsets the probe uses to interpret the dump."
+        "      probe, not yet verified enough to drive container edits."
     ],
     "version": "1.26.52.3",
     "module": "libminecraftpe.so",
@@ -24,7 +26,15 @@
         "itemNetId": null,
         "pendingRequest": "0x60",
         "clientRequestId": "0x08",
-        "actionType": "0x08"
+        "actionType": "0x08",
+        "amountFlag": "0x0A",
+        "amount": "0x0B",
+        "descriptor": "0x10",
+        "descriptorNetIdFlag": "0x08",
+        "descriptorNetId": "0x0C",
+        "slot": "0x1C",
+        "netIdVariant": "0x20",
+        "secondDescriptorFlag": "0x09"
     },
     "signatures": {
         "clientInstance": "",

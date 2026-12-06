@@ -1,6 +1,7 @@
 #include "game/PacketProbe.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,8 +58,20 @@ ProbeState gResponse{.name = "response"};
 ProbeState gContainerOpen{.name = "containerOpen"};
 ProbeState gContainerClose{.name = "containerClose"};
 ProbeState gAddRequestAction{.name = "addRequestAction"};
+ProbeState gEndRequest{.name = "endRequest"};
 
 AddRequestActionShape gAddRequestShape;
+
+// Optional notification when a container is opened/closed. Registered by the
+// mod so it can show/hide the sort button without polling.
+ContainerStateCallback gContainerCallback = nullptr;
+void *gContainerCallbackData = nullptr;
+
+void notifyContainerState(bool open) {
+    if (gContainerCallback) {
+        gContainerCallback(open, gContainerCallbackData);
+    }
+}
 
 std::mutex &captureMutex() { return gSend.mutex; } // all states share one lock
 
@@ -66,23 +79,76 @@ std::mutex &captureMutex() { return gSend.mutex; } // all states share one lock
 // /proc/self/maps helpers
 // ---------------------------------------------------------------------------
 
-// Returns true only when [address, address+length) sits inside a readable
-// mapping. Dumping a bogus pointer would otherwise kill the game with a
-// SIGSEGV, which is much harder to diagnose than a skipped dump.
-bool isReadable(uintptr_t address, size_t length) {
-    address = untag(address);
-    if (address == 0) {
-        return false;
-    }
-    std::ifstream maps("/proc/self/maps");
-    if (!maps) {
-        return false;
-    }
-    const uintptr_t end = address + length;
-    if (end < address) {
-        return false; // overflow
+// One parsed snapshot of /proc/self/maps. Every helper below takes it as an
+// argument instead of reopening the file, because a single dump used to parse
+// the whole file five times (isReadable, permsAt, nearestMappings, describe...)
+// from inside a hook on the game thread.
+struct MapSnapshot {
+    struct Range {
+        uintptr_t start;
+        uintptr_t stop;
+        std::string perms;
+    };
+    std::vector<Range> ranges;
+
+    // Returns the mapping holding `address`, or nullptr when it is unmapped.
+    const Range *find(uintptr_t address) const {
+        address = untag(address);
+        for (const auto &range : ranges) {
+            if (address >= range.start && address < range.stop) {
+                return &range;
+            }
+        }
+        return nullptr;
     }
 
+    // True only when [address, address+length) lies inside one readable mapping.
+    bool readable(uintptr_t address, size_t length) const {
+        address = untag(address);
+        if (address == 0) {
+            return false;
+        }
+        const uintptr_t end = address + length;
+        if (end < address) {
+            return false; // overflow
+        }
+        const auto *range = find(address);
+        return range != nullptr && !range->perms.empty() && range->perms[0] == 'r' && end <= range->stop;
+    }
+
+    // Permission string of the mapping holding `address`, or "?" when unmapped.
+    std::string permsAt(uintptr_t address) const {
+        const auto *range = find(address);
+        return range ? range->perms : std::string{"?"};
+    }
+
+    // Closest mapped ranges below and above `address`, for pointers the maps
+    // file does not list. Tells us whether the value is merely mistyped or
+    // really lives outside this address space.
+    std::string nearest(uintptr_t address) const {
+        address = untag(address);
+        uintptr_t bestBelow = 0;
+        uintptr_t bestAbove = ~uintptr_t{0};
+        for (const auto &range : ranges) {
+            if (range.start < address && range.start > bestBelow) {
+                bestBelow = range.start;
+            }
+            if (range.start > address && range.start < bestAbove) {
+                bestAbove = range.start;
+            }
+        }
+        std::ostringstream out;
+        out << "prev=0x" << std::hex << bestBelow << " next=0x" << bestAbove;
+        return out.str();
+    }
+};
+
+MapSnapshot readMapSnapshot() {
+    MapSnapshot snapshot;
+    std::ifstream maps("/proc/self/maps");
+    if (!maps) {
+        return snapshot;
+    }
     std::string line;
     while (std::getline(maps, line)) {
         std::istringstream fields(line);
@@ -91,85 +157,36 @@ bool isReadable(uintptr_t address, size_t length) {
         if (!(fields >> range >> perms) || perms.size() < 2) {
             continue;
         }
-        if (perms[0] != 'r') {
-            continue;
-        }
         const auto dash = range.find('-');
         if (dash == std::string::npos) {
             continue;
         }
-        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
-        const auto stop = static_cast<uintptr_t>(std::strtoull(range.substr(dash + 1).c_str(), nullptr, 16));
-        if (address >= start && end <= stop) {
-            return true;
-        }
+        snapshot.ranges.push_back({
+            static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16)),
+            static_cast<uintptr_t>(std::strtoull(range.substr(dash + 1).c_str(), nullptr, 16)),
+            perms,
+        });
     }
-    return false;
+    return snapshot;
+}
+
+// Returns true only when [address, address+length) sits inside a readable
+// mapping. Dumping a bogus pointer would otherwise kill the game with a
+// SIGSEGV, which is much harder to diagnose than a skipped dump.
+bool isReadable(uintptr_t address, size_t length) {
+    return readMapSnapshot().readable(address, length);
 }
 
 // Permission string ("rw-p", "r--p", ...) of the mapping holding `address`, or
 // "?" when it is unmapped. Diagnostic only: it explains a skipped dump without
 // risking a SIGSEGV.
 std::string permsAt(uintptr_t address) {
-    address = untag(address);
-    std::ifstream maps("/proc/self/maps");
-    if (!maps) {
-        return "?";
-    }
-    std::string line;
-    while (std::getline(maps, line)) {
-        std::istringstream fields(line);
-        std::string range;
-        std::string perms;
-        if (!(fields >> range >> perms)) {
-            continue;
-        }
-        const auto dash = range.find('-');
-        if (dash == std::string::npos) {
-            continue;
-        }
-        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
-        const auto stop = static_cast<uintptr_t>(std::strtoull(range.substr(dash + 1).c_str(), nullptr, 16));
-        if (address >= start && address < stop) {
-            return perms;
-        }
-    }
-    return "?";
+    return readMapSnapshot().permsAt(address);
 }
 
-// Closest mapped ranges below and above `address`, for pointers that the maps
-// file does not list. Tells us whether the value is merely mistyped or really
-// lives outside this address space.
+// Closest mapped ranges below and above `address`.
 std::string nearestMappings(uintptr_t address) {
-    address = untag(address);
-    std::ifstream maps("/proc/self/maps");
-    if (!maps) {
-        return "maps unreadable";
-    }
-    uintptr_t bestBelow = 0;
-    uintptr_t bestAbove = ~uintptr_t{0};
-    std::string line;
-    while (std::getline(maps, line)) {
-        std::istringstream fields(line);
-        std::string range;
-        if (!(fields >> range)) {
-            continue;
-        }
-        const auto dash = range.find('-');
-        if (dash == std::string::npos) {
-            continue;
-        }
-        const auto start = static_cast<uintptr_t>(std::strtoull(range.substr(0, dash).c_str(), nullptr, 16));
-        if (start < address && start > bestBelow) {
-            bestBelow = start;
-        }
-        if (start > address && start < bestAbove) {
-            bestAbove = start;
-        }
-    }
-    std::ostringstream out;
-    out << "prev=0x" << std::hex << bestBelow << " next=0x" << bestAbove;
-    return out.str();
+    return readMapSnapshot().nearest(address);
 }
 
 // Load bias of a mapped shared object: mapping start minus file offset, which
@@ -244,7 +261,11 @@ std::string hexDumpOf(uintptr_t address, size_t length) {
 //   2. process_vm_readv      - same guarantee, different permission check
 //   3. /proc/self/maps gate + memcpy - what worked before; only safe when the
 //      range is actually known to be readable
-bool readMemory(uintptr_t address, void *out, size_t length) {
+//
+// `used` (optional) receives the strategy that produced the bytes, so a failed
+// dump can say which paths were tried rather than leaving it to guesswork.
+bool readMemory(uintptr_t address, void *out, size_t length, const MapSnapshot &maps,
+                const char **used = nullptr) {
     address = untag(address);
     if (address == 0 || length == 0) {
         return false;
@@ -254,6 +275,9 @@ bool readMemory(uintptr_t address, void *out, size_t length) {
         const auto got = ::pread(fd, out, length, static_cast<off_t>(address));
         ::close(fd);
         if (got == static_cast<ssize_t>(length)) {
+            if (used) {
+                *used = "proc-mem";
+            }
             return true;
         }
     }
@@ -261,17 +285,32 @@ bool readMemory(uintptr_t address, void *out, size_t length) {
     struct iovec local{.iov_base = out, .iov_len = length};
     struct iovec remote{.iov_base = reinterpret_cast<void *>(address), .iov_len = length};
     if (::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(length)) {
+        if (used) {
+            *used = "vm-readv";
+        }
         return true;
     }
 
-    return isReadable(address, length) &&
-           (std::memcpy(out, reinterpret_cast<const void *>(address), length), true);
+    if (maps.readable(address, length)) {
+        std::memcpy(out, reinterpret_cast<const void *>(address), length);
+        if (used) {
+            *used = "memcpy";
+        }
+        return true;
+    }
+    return false;
+}
+
+// Convenience overload for callers that do not hold a snapshot yet.
+bool readMemory(uintptr_t address, void *out, size_t length) {
+    const auto maps = readMapSnapshot();
+    return readMemory(address, out, length, maps);
 }
 
 // One-shot report of which read strategies work for `address`. /proc/self/mem
 // being denied on some launcher builds is why 0.2.2 lost every dump, so the
 // probe states it explicitly instead of leaving it to guesswork.
-std::string describeReadStrategies(uintptr_t address) {
+std::string describeReadStrategies(uintptr_t address, const MapSnapshot &maps) {
     address = untag(address);
     std::ostringstream out;
     unsigned char byte = 0;
@@ -287,16 +326,23 @@ std::string describeReadStrategies(uintptr_t address) {
     struct iovec remote{.iov_base = reinterpret_cast<void *>(address), .iov_len = 1};
     const auto vmRead = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
     out << " vm=" << (vmRead == 1 ? "ok" : "fail");
-    out << " maps=" << (isReadable(address, 1) ? "ok" : "fail");
+    out << " maps=" << (maps.readable(address, 1) ? "ok" : "fail");
+    out << " err=" << std::strerror(errno);
     return out.str();
 }
 
-std::string hexDumpSafe(uintptr_t address, size_t length) {
+std::string hexDumpSafe(uintptr_t address, size_t length, const MapSnapshot &maps,
+                        const char **used = nullptr) {
     std::vector<unsigned char> buffer(length);
-    if (!readMemory(address, buffer.data(), length)) {
+    if (!readMemory(address, buffer.data(), length, maps, used)) {
         return {};
     }
     return hexDumpOfBuffer(buffer.data(), length, address);
+}
+
+std::string hexDumpSafe(uintptr_t address, size_t length) {
+    const auto maps = readMapSnapshot();
+    return hexDumpSafe(address, length, maps);
 }
 
 void appendDump(const std::filesystem::path &path, const std::string &text) {
@@ -374,6 +420,21 @@ void record(ProbeState &state, std::mutex &mutex, const uintptr_t (&args)[kDumpA
 //
 // Only offsets present in the version profile are followed, so a profile
 // without them still produces a usable raw dump.
+//
+// Layout of ItemStackRequestActionTransferBase on 1.26.52.3 (decompiled from the
+// write() every Take/Place shares, 0xF87A058):
+//
+//   +0x08 u8  type        0=Take 1=Place 2=Swap (ItemStackRequestActionType)
+//   +0x09 u8  hasSecond   writes a second descriptor/slot/variant block
+//   +0x0A u8  hasAmount
+//   +0x0B u8  amount
+//   +0x10    NetworkItemStackDescriptor: +0 u8 kind, +4 u32 itemId, +8 u8 hasNetId
+//   +0x1C u8  slot
+//   +0x20    ItemStackNetIdVariant (int tag at +0x10 of it = 0/1/2, then net id)
+//   +0x38    second descriptor (if hasSecond), +0x44 slot, +0x48 variant
+//
+// A "move one stack" is one Take(source slot) followed by one Place(target
+// slot); both actions carry the same request id.
 void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
     std::lock_guard<std::mutex> lock(captureMutex());
 
@@ -395,6 +456,9 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
         return;
     }
 
+    // One maps parse for the whole dump, instead of one per helper call.
+    const auto maps = readMapSnapshot();
+
     std::ostringstream oss;
     oss << "=== addRequestAction probe #" << captured.count << " @0x" << std::hex
         << gAddRequestAction.address.load() << " ===\n"
@@ -402,9 +466,10 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
         << " x3=0x" << args[3] << "\n";
     if (captured.count == 1) {
         // Which read paths this build of the launcher allows, for `this` and for
-        // a stack pointer: they differ, and that is exactly what broke 0.2.2.
-        oss << "read strategies: this(" << describeReadStrategies(args[0]) << ") arg1("
-            << describeReadStrategies(args[1]) << ")\n";
+        // the action pointer: they differ, and that is exactly what broke 0.2.2.
+        oss << "read strategies: this(" << describeReadStrategies(args[0], maps) << ") action("
+            << describeReadStrategies(args[2], maps) << ")\n";
+        oss << "maps entries=" << std::dec << maps.ranges.size() << "\n";
     }
 
     // Everything below reads through /proc/self/mem, so a register value that is
@@ -413,16 +478,18 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
     if (gAddRequestShape.pendingRequestOffset >= 0) {
         const auto slot = static_cast<uintptr_t>(gAddRequestShape.pendingRequestOffset);
         uintptr_t request = 0;
-        if (readMemory(args[0] + slot, &request, sizeof(request))) {
-            oss << "pending request (this+0x" << std::hex << slot << ")=0x" << request;
+        const char *used = nullptr;
+        if (readMemory(args[0] + slot, &request, sizeof(request), maps, &used)) {
+            oss << "pending request (this+0x" << std::hex << slot << ")=0x" << request << " via "
+                << (used ? used : "?") << " perms=" << maps.permsAt(request);
             int clientRequestId = 0;
             if (gAddRequestShape.clientRequestIdOffset >= 0 &&
                 readMemory(request + static_cast<uintptr_t>(gAddRequestShape.clientRequestIdOffset),
-                           &clientRequestId, sizeof(clientRequestId))) {
+                           &clientRequestId, sizeof(clientRequestId), maps)) {
                 oss << " clientRequestId=" << std::dec << clientRequestId;
             }
             oss << "\n";
-            const auto requestDump = hexDumpSafe(request, 0x40);
+            const auto requestDump = hexDumpSafe(request, 0x40, maps);
             if (!requestDump.empty()) {
                 oss << "pending request dump:\n" << requestDump;
             }
@@ -434,30 +501,142 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
     // Argument roles, from disassembling the single caller at 0x10047AF4 and the
     // value-type builder at 0xF886590:
     //   x1 -> ItemStackRequestId (16 bytes: tag 0x13015DF0 at +0, int id at +8)
-    //   x2 -> third argument; whether it is an action pointer or an inline struct
-    //         is what this dump is meant to settle
-    for (int index = 1; index <= 2; ++index) {
-        const auto pointer = args[index];
-        const auto perms = permsAt(pointer);
-        oss << "arg" << index << "=0x" << std::hex << pointer << " perms=" << perms;
-        if (perms == "?") {
-            oss << " (" << nearestMappings(pointer) << ")";
+    //   x2 -> ItemStackRequestAction* (the object addRequestAction appends)
+    {
+        const auto pointer = args[1];
+        const auto perms = maps.permsAt(pointer);
+        oss << "requestId=0x" << std::hex << pointer << " perms=" << perms;
+        int requestId = 0;
+        if (readMemory(pointer + 0x08, &requestId, sizeof(requestId), maps)) {
+            oss << " id=" << std::dec << requestId;
         }
-        unsigned char typeByte = 0;
-        if (readMemory(pointer + 0x08, &typeByte, 1)) {
-            oss << " byte(+0x8)=" << std::dec << static_cast<int>(typeByte);
+        oss << "\n" << hexDumpSafe(pointer, 0x10, maps);
+    }
+
+    const auto action = args[2];
+    const auto actionPerms = maps.permsAt(action);
+    oss << "action=0x" << std::hex << action << " perms=" << actionPerms;
+    if (actionPerms == "?") {
+        oss << " (" << maps.nearest(action) << ")";
+    }
+    oss << "\n";
+
+    // Decoded fields first: the raw dump stays below for anything the decoder
+    // does not know yet.
+    if (gAddRequestShape.actionTypeOffset >= 0) {
+        unsigned char actionType = 0;
+        if (readMemory(action + static_cast<uintptr_t>(gAddRequestShape.actionTypeOffset),
+                       &actionType, 1, maps)) {
+            oss << "  type=" << static_cast<int>(actionType);
+            switch (actionType) {
+            case 0: oss << " (Take)"; break;
+            case 1: oss << " (Place)"; break;
+            case 2: oss << " (Swap)"; break;
+            case 3: oss << " (Drop)"; break;
+            case 4: oss << " (Destroy)"; break;
+            default: oss << " (other)"; break;
+            }
+            oss << "\n";
+        }
+    }
+    if (gAddRequestShape.descriptorOffset >= 0) {
+        const auto descriptor = action + static_cast<uintptr_t>(gAddRequestShape.descriptorOffset);
+        unsigned char kind = 0;
+        std::uint32_t itemId = 0;
+        unsigned char hasNetId = 0;
+        std::uint32_t netId = 0;
+        readMemory(descriptor, &kind, 1, maps);
+        readMemory(descriptor + 4, &itemId, sizeof(itemId), maps);
+        if (gAddRequestShape.descriptorNetIdFlagOffset >= 0) {
+            readMemory(descriptor + static_cast<uintptr_t>(gAddRequestShape.descriptorNetIdFlagOffset),
+                       &hasNetId, 1, maps);
+        }
+        if (gAddRequestShape.descriptorNetIdOffset >= 0) {
+            readMemory(descriptor + static_cast<uintptr_t>(gAddRequestShape.descriptorNetIdOffset),
+                       &netId, sizeof(netId), maps);
+        }
+        oss << "  descriptor: kind=" << static_cast<int>(kind) << " itemId=" << std::hex << itemId
+            << std::dec << " hasNetId=" << static_cast<int>(hasNetId) << " netId=" << netId << "\n";
+    }
+    if (gAddRequestShape.amountFlagOffset >= 0 && gAddRequestShape.amountOffset >= 0) {
+        unsigned char hasAmount = 0;
+        unsigned char amount = 0;
+        readMemory(action + static_cast<uintptr_t>(gAddRequestShape.amountFlagOffset), &hasAmount, 1, maps);
+        readMemory(action + static_cast<uintptr_t>(gAddRequestShape.amountOffset), &amount, 1, maps);
+        oss << "  amount: present=" << static_cast<int>(hasAmount) << " value=" << static_cast<int>(amount)
+            << "\n";
+    }
+    if (gAddRequestShape.slotOffset >= 0) {
+        unsigned char slot = 0;
+        if (readMemory(action + static_cast<uintptr_t>(gAddRequestShape.slotOffset), &slot, 1, maps)) {
+            oss << "  slot=" << static_cast<int>(slot) << "\n";
+        }
+    }
+    if (gAddRequestShape.secondDescriptorFlagOffset >= 0) {
+        unsigned char hasSecond = 0;
+        readMemory(action + static_cast<uintptr_t>(gAddRequestShape.secondDescriptorFlagOffset),
+                   &hasSecond, 1, maps);
+        oss << "  hasSecond=" << static_cast<int>(hasSecond);
+        if (hasSecond && gAddRequestShape.slotOffset >= 0) {
+            unsigned char slot2 = 0;
+            readMemory(action + 0x44, &slot2, 1, maps);
+            oss << " slot2=" << static_cast<int>(slot2);
         }
         oss << "\n";
-        const auto dump = hexDumpSafe(pointer, 0x40);
-        if (dump.empty()) {
-            oss << "  (not a readable pointer)\n";
-        } else {
-            oss << dump;
-        }
+    }
+
+    const auto dump = hexDumpSafe(action, 0x60, maps);
+    if (dump.empty()) {
+        oss << "  (action not readable)\n";
+    } else {
+        oss << dump;
     }
 
     log().info("{}", oss.str());
     appendDump(gAddRequestAction.dumpPath, oss.str());
+}
+
+// _endRequest(this, ItemStackRequest** out) flushes the request that
+// addRequestAction has been filling. Logging it next to the action dumps shows
+// how many actions one user gesture produced and confirms the request id
+// sequence (negative, decreasing by 2 per gesture on 1.26.52.3).
+void recordEndRequest(const uintptr_t (&args)[kDumpArgs]) {
+    std::lock_guard<std::mutex> lock(captureMutex());
+
+    auto &captured = gEndRequest.captured;
+    captured.captured = true;
+    ++captured.count;
+    captured.x0 = args[0];
+    captured.x1 = args[1];
+    if (captured.count > kMaxDumps) {
+        return;
+    }
+
+    const auto maps = readMapSnapshot();
+    std::ostringstream oss;
+    oss << "=== endRequest probe #" << captured.count << " @0x" << std::hex
+        << gEndRequest.address.load() << " ===\n"
+        << "this=0x" << args[0] << " out=0x" << args[1] << "\n";
+
+    if (gAddRequestShape.pendingRequestOffset >= 0) {
+        uintptr_t request = 0;
+        if (readMemory(args[0] + static_cast<uintptr_t>(gAddRequestShape.pendingRequestOffset),
+                       &request, sizeof(request), maps)) {
+            oss << "request=0x" << std::hex << request << " perms=" << maps.permsAt(request);
+            int clientRequestId = 0;
+            if (gAddRequestShape.clientRequestIdOffset >= 0 &&
+                readMemory(request + static_cast<uintptr_t>(gAddRequestShape.clientRequestIdOffset),
+                           &clientRequestId, sizeof(clientRequestId), maps)) {
+                oss << " clientRequestId=" << std::dec << clientRequestId;
+            }
+            oss << "\n" << hexDumpSafe(request, 0x40, maps);
+        } else {
+            oss << "request slot unreadable\n";
+        }
+    }
+
+    log().info("{}", oss.str());
+    appendDump(gEndRequest.dumpPath, oss.str());
 }
 
 // function is a valid detour body for a callee of that shape. Returning
@@ -494,6 +673,7 @@ uintptr_t containerOpenDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_
                              uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
     const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
     record(gContainerOpen, captureMutex(), args);
+    notifyContainerState(true);
 
     using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
                              uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -507,6 +687,7 @@ uintptr_t containerCloseDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr
                               uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
     const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
     record(gContainerClose, captureMutex(), args);
+    notifyContainerState(false);
 
     using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
                              uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -525,6 +706,19 @@ uintptr_t addRequestActionDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintp
                              uintptr_t, uintptr_t, uintptr_t, uintptr_t);
     if (gAddRequestAction.original) {
         return reinterpret_cast<Fn>(gAddRequestAction.original)(a0, a1, a2, a3, a4, a5, a6, a7);
+    }
+    return 0;
+}
+
+uintptr_t endRequestDetour(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                            uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    const uintptr_t args[kDumpArgs] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    recordEndRequest(args);
+
+    using Fn = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                             uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+    if (gEndRequest.original) {
+        return reinterpret_cast<Fn>(gEndRequest.original)(a0, a1, a2, a3, a4, a5, a6, a7);
     }
     return 0;
 }
@@ -658,6 +852,17 @@ bool installAddRequestActionProbe(const std::filesystem::path &dumpPath,
                    reinterpret_cast<pl::memory::FuncPtr>(&addRequestActionDetour), dumpPath);
 }
 
+bool installEndRequestProbe(const std::filesystem::path &dumpPath, std::string_view signature,
+                             uintptr_t rva, AddRequestActionShape shape) {
+    if (signature.empty() && rva == 0) {
+        log().warn("endRequest probe: no signature/rva in the version profile; not installed");
+        return false;
+    }
+    gAddRequestShape = shape;
+    return install(gEndRequest, signature, rva, "libminecraftpe.so",
+                   reinterpret_cast<pl::memory::FuncPtr>(&endRequestDetour), dumpPath);
+}
+
 void removeSendProbe() { uninstall(gSend, captureMutex()); }
 void removeResponseProbe() { uninstall(gResponse, captureMutex()); }
 
@@ -668,11 +873,19 @@ void removeContainerProbes() {
 
 void removeAddRequestActionProbe() { uninstall(gAddRequestAction, captureMutex()); }
 
+void removeEndRequestProbe() { uninstall(gEndRequest, captureMutex()); }
+
+void setContainerStateCallback(ContainerStateCallback callback, void *userData) {
+    gContainerCallback = callback;
+    gContainerCallbackData = userData;
+}
+
 void removeAll() {
     removeSendProbe();
     removeResponseProbe();
     removeContainerProbes();
     removeAddRequestActionProbe();
+    removeEndRequestProbe();
 }
 
 bool sendProbeInstalled() { return gSend.installed; }

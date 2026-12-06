@@ -15,5 +15,5 @@
     "rulesFileName": "rules.json",
     "enablePacketProbe": true,
     "probeDumpFile": "packet_probe.log",
-    "enableModMenu": false
+    "enableModMenu": true
 }

@@ -43,6 +43,10 @@ public:
     // visibility setter, so the button is registered/unregistered on demand.
     void setContainerOpen(bool open);
 
+    // Static trampoline installed into the packet probe: it runs on the game
+    // thread and forwards to the singleton's setContainerOpen().
+    static void onContainerState(bool open, void *userData);
+
 private:
     bool registerUi();
     void unregisterUi();

@@ -21,6 +21,34 @@
 python tools/build_profile.py "Minecraft PE 1.26.52.3.apk" --version 1.26.52.3 --scan-offsets
 ```
 
+## ItemStackRequestAction 布局（已反编译确认，probe 0.2.6 起解码）
+
+全部 Take/Place/Swap/Drop 动作共享 `ItemStackRequestActionTransferBase` 的 `write()`
+（`0xF87A058`），反编译后字段如下，`config/versions/1.26.52.3.json` 里的
+`amountFlag/amount/descriptor/slot/netIdVariant/secondDescriptorFlag` 就来自这里：
+
+| 偏移 | 类型 | 含义 |
+|---|---|---|
+| `+0x00` | `void*` | vtable：Take `0x13014D98` / Place `0x13014DE0` / Swap `0x13014E28` / Drop `0x13014E70` |
+| `+0x08` | `u8` | `ItemStackRequestActionType`：`0=Take 1=Place 2=Swap 3=Drop 4=Destroy` |
+| `+0x09` | `bool` | 是否带第二组 descriptor/slot/variant（`+0x38/+0x44/+0x48`） |
+| `+0x0A` | `bool` | 是否有 `Amount` |
+| `+0x0B` | `u8` | `Amount`（数量） |
+| `+0x10` | `NetworkItemStackDescriptor` | `+0` kind，`+4` u32 itemId，`+8` bool hasNetId，`+0xC` u32 netId |
+| `+0x1C` | `u8` | `Slot`（本动作操作的槽位） |
+| `+0x20` | `ItemStackNetIdVariant` | `+0x10` 处 int tag：0/1/2（决定写 netId 还是 itemId） |
+| `+0x38` | `NetworkItemStackDescriptor` | 第二组（仅 `+0x09` 为真时） |
+| `+0x44` | `u8` | 第二个 `Slot` |
+| `+0x48` | `ItemStackNetIdVariant` | 第二个 variant |
+
+基类构造函数 `0xF893084(this, type)` 只写 `+0x08 = type` 和 vtable，证实类型字节就是 `+0x08`
+（与 `_isRequestActionAllowed` 的 `a2[8]` 一致）。RTTI 名称串在 `0x32CA7xx`，typeinfo 的
+`+8` 槽位存名字指针、`+0x10` 存基类，vtable 的 typeinfo 指针在 `vtable+8`，
+slots 从 `+0x10` 开始。
+
+一次"移动一叠" = 一个 Take(源槽位) + 一个 Place(目标槽位)，两者共享同一个 request id；
+实测 `clientRequestId` 为负数且每次用户操作递减 2（-3,-5,-7…），**不要当成错误**。
+
 ## 已确认的锚点
 
 `llvm-objdump` 显示的符号名（`Java_com_mojang_minecraftpe_...`）是 stripped 库最近的
