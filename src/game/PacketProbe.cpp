@@ -3,10 +3,15 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <sstream>
 #include <string_view>
+#include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "util/FileLogger.h"
 #include "game/SdkBindings.h"
@@ -162,7 +167,7 @@ uintptr_t locateModuleBase(std::string_view moduleName) {
     return base;
 }
 
-std::string hexDumpOf(uintptr_t address, size_t length) {
+std::string hexDumpOfBuffer(const unsigned char *bytes, size_t length, uintptr_t baseAddress) {
     std::string out;
     out.reserve(length * 3 + length / 16 * 8 + 16);
     char line[80];
@@ -170,13 +175,40 @@ std::string hexDumpOf(uintptr_t address, size_t length) {
         std::snprintf(line, sizeof(line), "  +0x%03zx: ", offset);
         out += line;
         for (size_t i = 0; i < 16 && offset + i < length; ++i) {
-            const auto value = *reinterpret_cast<const unsigned char *>(address + offset + i);
-            std::snprintf(line, sizeof(line), "%02X ", value);
+            std::snprintf(line, sizeof(line), "%02X ", static_cast<unsigned>(bytes[offset + i]));
             out += line;
         }
         out += '\n';
     }
+    (void)baseAddress;
     return out;
+}
+
+std::string hexDumpOf(uintptr_t address, size_t length) {
+    std::vector<unsigned char> buffer(length);
+    std::memcpy(buffer.data(), reinterpret_cast<const void *>(address), length);
+    return hexDumpOfBuffer(buffer.data(), length, address);
+}
+
+// Reads memory through /proc/self/mem. Unlike a plain dereference this cannot
+// fault: an unmapped address simply fails the read with EFAULT, so the probe can
+// try arbitrary pointers (register values included) without killing the game.
+bool readMemory(uintptr_t address, void *out, size_t length) {
+    const int fd = ::open("/proc/self/mem", O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+    const auto got = ::pread(fd, out, length, static_cast<off_t>(address));
+    ::close(fd);
+    return got == static_cast<ssize_t>(length);
+}
+
+std::string hexDumpSafe(uintptr_t address, size_t length) {
+    std::vector<unsigned char> buffer(length);
+    if (!readMemory(address, buffer.data(), length)) {
+        return {};
+    }
+    return hexDumpOfBuffer(buffer.data(), length, address);
 }
 
 void appendDump(const std::filesystem::path &path, const std::string &text) {
@@ -281,43 +313,48 @@ void recordAddRequest(const uintptr_t (&args)[kDumpArgs]) {
         << "x0(this)=0x" << args[0] << " x1=0x" << args[1] << " x2=0x" << args[2]
         << " x3=0x" << args[3] << "\n";
 
+    // Everything below reads through /proc/self/mem, so a register value that is
+    // not a pointer (x2 may hold a small by-value struct) fails the read instead
+    // of faulting the game.
     if (gAddRequestShape.pendingRequestOffset >= 0) {
         const auto slot = static_cast<uintptr_t>(gAddRequestShape.pendingRequestOffset);
-        oss << "pending-request slot (this+0x" << std::hex << slot
-            << ") perms=" << permsAt(args[0] + slot);
-        if (isReadable(args[0] + slot, sizeof(uintptr_t))) {
-            const auto request = *reinterpret_cast<const uintptr_t *>(args[0] + slot);
-            oss << " -> 0x" << request;
+        uintptr_t request = 0;
+        if (readMemory(args[0] + slot, &request, sizeof(request))) {
+            oss << "pending request (this+0x" << std::hex << slot << ")=0x" << request;
+            int clientRequestId = 0;
             if (gAddRequestShape.clientRequestIdOffset >= 0 &&
-                isReadable(request + gAddRequestShape.clientRequestIdOffset, sizeof(int))) {
-                oss << " clientRequestId=" << std::dec
-                    << *reinterpret_cast<const int *>(
-                           request + gAddRequestShape.clientRequestIdOffset);
+                readMemory(request + static_cast<uintptr_t>(gAddRequestShape.clientRequestIdOffset),
+                           &clientRequestId, sizeof(clientRequestId))) {
+                oss << " clientRequestId=" << std::dec << clientRequestId;
             }
             oss << "\n";
-            if (isReadable(request, 0x40)) {
-                oss << "pending request dump:\n" << hexDumpOf(request, 0x40);
+            const auto requestDump = hexDumpSafe(request, 0x40);
+            if (!requestDump.empty()) {
+                oss << "pending request dump:\n" << requestDump;
             }
         } else {
-            oss << " (slot unreadable)\n";
+            oss << "pending request (this+0x" << std::hex << slot << ") unreadable\n";
         }
     }
 
-    // Argument roles, verified by disassembling the single caller at 0x10047AF4
-    // and the value-type builder at 0xF886590:
+    // Argument roles, from disassembling the single caller at 0x10047AF4 and the
+    // value-type builder at 0xF886590:
     //   x1 -> ItemStackRequestId (16 bytes: tag 0x13015DF0 at +0, int id at +8)
-    //   x2 -> the ItemStackRequestAction (its type byte lives at +0x08)
+    //   x2 -> third argument; whether it is an action pointer or an inline struct
+    //         is what this dump is meant to settle
     for (int index = 1; index <= 2; ++index) {
         const auto pointer = args[index];
         oss << "arg" << index << "=0x" << std::hex << pointer << " perms=" << permsAt(pointer);
-        const bool readable = isReadable(pointer, 0x40);
-        if (readable) {
-            oss << " byte(+0x8)=" << std::dec
-                << static_cast<int>(*reinterpret_cast<const unsigned char *>(pointer + 0x08));
+        unsigned char typeByte = 0;
+        if (readMemory(pointer + 0x08, &typeByte, 1)) {
+            oss << " byte(+0x8)=" << std::dec << static_cast<int>(typeByte);
         }
-        oss << (readable ? "\n" : " (unreadable)\n");
-        if (readable) {
-            oss << hexDumpOf(pointer, 0x40);
+        oss << "\n";
+        const auto dump = hexDumpSafe(pointer, 0x40);
+        if (dump.empty()) {
+            oss << "  (not a readable pointer)\n";
+        } else {
+            oss << dump;
         }
     }
 
