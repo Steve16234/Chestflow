@@ -3,17 +3,65 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
+
+#include <dlfcn.h>
 
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Signature.hpp>
 
 #include "game/PacketProbe.h"
+#include "game/SdkBindings.h"
 #include "util/FileLogger.h"
 
 namespace clange_me {
 namespace {
+
+// Directory this library was loaded from. dladdr on the registered entry point
+// is the one handle the preloader guarantees us, and unlike
+// pl::mod::NativeMod::current() it does not depend on an exported symbol.
+std::filesystem::path libraryDirectory() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void *>(&PLGetModRegistration), &info) == 0 || info.dli_fname == nullptr) {
+        return {};
+    }
+    return std::filesystem::path(info.dli_fname).parent_path();
+}
+
+// The launcher loads mods from
+//   /data/data/<launcher>/cache/native_mods/<minecraft>/mods/<Mod>/libmod.so
+// while the directory it presents to the user (and the one holding config/) is
+//   /storage/emulated/0/Android/media/<launcher>/minecraft/<minecraft>/mods/<Mod>
+// Rebuild the second from the first so the log and the probe dump land next to
+// the config the launcher actually reads.
+std::filesystem::path resolveModRoot() {
+    const auto libDir = libraryDirectory();
+    if (libDir.empty()) {
+        return std::filesystem::current_path();
+    }
+
+    const std::string plain = libDir.generic_string();
+    constexpr std::string_view cacheMarker{"/cache/native_mods/"};
+    constexpr std::string_view dataRoot{"/data/data/"};
+
+    const auto markerPos = plain.find(cacheMarker);
+    if (markerPos != std::string::npos && plain.rfind(dataRoot, 0) == 0) {
+        const auto launcher = plain.substr(dataRoot.size(), plain.find('/', dataRoot.size()) - dataRoot.size());
+        const auto rest = plain.substr(markerPos + cacheMarker.size());
+        const auto candidate = std::filesystem::path{"/storage/emulated/0/Android/media/" + launcher +
+                                                     "/minecraft/" + rest};
+        std::error_code ec;
+        if (std::filesystem::exists(candidate / "config", ec)) {
+            return candidate;
+        }
+        if (std::filesystem::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+    return libDir;
+}
 
 // Written to rules.json when the file is missing or unparseable. Deliberately
 // conservative: merge into the open chest, no rules, so a first run can never
@@ -48,42 +96,43 @@ ClangeMeMod &ClangeMeMod::instance() {
     return instance;
 }
 
-ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
+ClangeMeMod::ClangeMeMod() : mModRoot(resolveModRoot()) {}
 
 bool ClangeMeMod::load() {
-    auto &self = getSelf();
-
     // Bring-up breadcrumb. Until the file sink is initialised logcat is the only
     // output, and this line is what distinguishes "the mod was never loaded"
     // from "it loaded but could not write its log".
-    modLog().info("load() entered; dataDir={} configDir={}", self.getDataDir().string(),
-                  self.getConfigDir().string());
+    modLog().info("load() entered; modRoot={} dataDir={} configDir={}", modRoot().string(),
+                  dataDir().string(), configDir().string());
 
     std::error_code ec;
-    std::filesystem::create_directories(self.getConfigDir(), ec);
+    std::filesystem::create_directories(configDir(), ec);
     if (ec) {
-        modLog().error("Failed to create config directory {}: {}", self.getConfigDir().string(),
-                       ec.message());
+        modLog().error("Failed to create config directory {}: {}", configDir().string(), ec.message());
         return false;
     }
     // The data directory is optional now: the log no longer depends on it, so a
     // launcher build that does not expose <mod>/data must not stop the mod.
     std::error_code dataEc;
-    std::filesystem::create_directories(self.getDataDir(), dataEc);
+    std::filesystem::create_directories(dataDir(), dataEc);
     if (dataEc) {
-        modLog().warn("Could not create data directory {}: {}", self.getDataDir().string(),
-                      dataEc.message());
+        modLog().warn("Could not create data directory {}: {}", dataDir().string(), dataEc.message());
     }
 
     // Log next to config/ instead of inside data/. That directory is created by
     // the launcher when the mod is installed, so the file is always somewhere
     // the user can reach without adb.
-    const auto logFile = self.getConfigDir() / "chestflow.log";
-    modLog().init(self.getName().empty() ? "Chestflow" : self.getName(), logFile);
+    const auto logFile = configDir() / "chestflow.log";
+    modLog().init(displayName(), logFile);
     chestflow::probe::initLogFile(logFile);
     modLog().info("Log file: {}", logFile.string());
+    // Which SDK entry points this launcher actually exports. A "MISSING" here is
+    // not fatal: only the matching feature is unavailable.
+    modLog().info("SDK bindings: {}", std::string{chestflow::sdk::availabilityReport()});
 
-    mConfigFile.emplace();
+    // Explicit path: the SDK's default would ask NativeMod::current(), which the
+    // launcher does not export (see PL_CONFIG_NO_RUNTIME in CMakeLists).
+    mConfigFile.emplace(ModConfig{}, configDir() / "config.json");
     if (!mConfigFile->load()) {
         modLog().warn("Failed to load typed config");
         return false;
@@ -96,7 +145,6 @@ bool ClangeMeMod::load() {
 }
 
 bool ClangeMeMod::enable() {
-    auto &self = getSelf();
     modLog().debug("Enabling chest sorter...");
     if (!mConfig.enabled) {
         modLog().info("Chest sorter disabled by config");
@@ -107,7 +155,7 @@ bool ClangeMeMod::enable() {
     if (mConfig.enablePacketProbe) {
         // Dump next to the mod's data files so it can be pulled off the device
         // without adb (docs/IMPLEMENTATION_PLAN.md step P1).
-        const auto dumpPath = self.getConfigDir() /
+        const auto dumpPath = configDir() /
                               (mConfig.probeDumpFile.empty() ? "packet_probe.log" : mConfig.probeDumpFile);
         // Addresses come from the version profile only. Using a hardcoded RVA
         // from a different build would hook unrelated code.
@@ -186,19 +234,17 @@ void ClangeMeMod::setContainerOpen(bool open) {
 }
 
 bool ClangeMeMod::registerUi() {
-    auto &self = getSelf();
-
     if (!mModuleRegistered.exchange(true)) {
         pl::modmenu::ModuleInfo module;
         module.moduleId = "chestflow.module";
         module.displayName = "Chestflow";
         module.description = "Sort nearby containers into the open chest.";
-        module.modId = self.getId();
+        module.modId = modId();
         module.defaultEnabled = true;
         module.onToggle = [this](std::string_view, bool) {
             refreshButtonVisibility();
         };
-        if (!pl::modmenu::registerModule(module)) {
+        if (!chestflow::sdk::registerModule(module)) {
             mModuleRegistered = false;
             return false;
         }
@@ -209,7 +255,7 @@ bool ClangeMeMod::registerUi() {
         button.buttonId = mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId;
         button.moduleId = "chestflow.module";
         button.displayName = "Sort Nearby Chests";
-        button.modId = self.getId();
+        button.modId = modId();
         button.label = mConfig.buttonLabel.empty() ? "Sort" : mConfig.buttonLabel;
         button.behavior = pl::modmenu::ButtonBehavior::Click;
         button.defaultVisible = false;
@@ -219,7 +265,7 @@ bool ClangeMeMod::registerUi() {
                 handleSortClick();
             }
         };
-        if (!pl::modmenu::registerButton(button)) {
+        if (!chestflow::sdk::registerButton(button)) {
             mButtonRegistered = false;
             return false;
         }
@@ -232,10 +278,10 @@ bool ClangeMeMod::registerUi() {
 void ClangeMeMod::unregisterUi() {
     std::lock_guard<std::mutex> lock(mUiMutex);
     if (mButtonRegistered.exchange(false)) {
-        pl::modmenu::unregisterButton(mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId);
+        chestflow::sdk::unregisterButton(mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId);
     }
     if (mModuleRegistered.exchange(false)) {
-        pl::modmenu::unregisterModule("chestflow.module");
+        chestflow::sdk::unregisterModule("chestflow.module");
     }
 }
 
@@ -249,13 +295,13 @@ void ClangeMeMod::refreshButtonVisibility() {
     }
     std::lock_guard<std::mutex> lock(mUiMutex);
     const std::string buttonId = mConfig.buttonId.empty() ? "chestflow.sort" : mConfig.buttonId;
-    pl::modmenu::unregisterButton(buttonId);
+    chestflow::sdk::unregisterButton(buttonId);
 
     pl::modmenu::ButtonInfo button;
     button.buttonId = buttonId;
     button.moduleId = "chestflow.module";
     button.displayName = "Sort Nearby Chests";
-    button.modId = getSelf().getId();
+    button.modId = modId();
     button.label = mConfig.buttonLabel.empty() ? "Sort" : mConfig.buttonLabel;
     button.behavior = pl::modmenu::ButtonBehavior::Click;
     button.defaultVisible = visible;
@@ -265,17 +311,17 @@ void ClangeMeMod::refreshButtonVisibility() {
             handleSortClick();
         }
     };
-    pl::modmenu::registerButton(button);
+    chestflow::sdk::registerButton(button);
 }
 
 void ClangeMeMod::loadVersionProfile() {
-    const auto versionsDir = getSelf().getConfigDir() / "versions";
+    const auto versionsDir = configDir() / "versions";
     std::string error;
 
     // Explicit version wins. The profile still has to exist - silently falling
     // back to another version's addresses is exactly how mods crash.
     if (!mConfig.minecraftVersion.empty()) {
-        mProfile = chestflow::VersionProfile::load(getSelf().getConfigDir(),
+        mProfile = chestflow::VersionProfile::load(configDir(),
                                                    mConfig.minecraftVersion, error);
         if (mProfile.empty()) {
             modLog().warn("Version profile: {}", error);
@@ -329,7 +375,7 @@ void ClangeMeMod::loadVersionProfile() {
                           path.filename().string());
             continue;
         }
-        if (pl::memory::resolveSignature(*signature, candidate.moduleName()) == 0) {
+        if (chestflow::sdk::resolveSignature(*signature, candidate.moduleName()) == 0) {
             continue;
         }
 
@@ -366,7 +412,7 @@ void ClangeMeMod::reloadSettings() {
 
     chestflow::core::Json rules;
     if (mConfig.useRulesFile) {
-        const auto path = getSelf().getConfigDir() / mConfig.rulesFileName;
+        const auto path = configDir() / mConfig.rulesFileName;
         std::string error;
         rules = chestflow::core::loadRulesFile(path, error);
         if (!error.empty()) {

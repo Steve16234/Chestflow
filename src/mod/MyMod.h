@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -10,8 +11,6 @@
 #include "game/VersionProfile.h"
 #include "mod/Config.h"
 
-#include <pl/Mod.hpp>
-
 namespace clange_me {
 
 class ClangeMeMod {
@@ -20,7 +19,14 @@ public:
 
     ClangeMeMod();
 
-    [[nodiscard]] ll::mod::NativeMod &getSelf() const { return mSelf; }
+    // Paths are derived from where this library was loaded from instead of
+    // asking the SDK: pl::mod::NativeMod::current() is not exported by every
+    // launcher build, and one missing symbol fails the whole dlopen.
+    [[nodiscard]] const std::filesystem::path &modRoot() const { return mModRoot; }
+    [[nodiscard]] std::filesystem::path dataDir() const { return mModRoot / "data"; }
+    [[nodiscard]] std::filesystem::path configDir() const { return mModRoot / "config"; }
+    [[nodiscard]] std::string modId() const { return "chestflow"; }
+    [[nodiscard]] std::string displayName() const { return "Chestflow"; }
 
     // Install a real Minecraft adapter. Passing nullptr restores the stub.
     void setGameBridge(chestflow::GameBridge *bridge) {
@@ -47,7 +53,7 @@ private:
     void loadVersionProfile();
     void logProfileGaps();
 
-    ll::mod::NativeMod &mSelf;
+    std::filesystem::path mModRoot;
     ModConfig mConfig;
     std::optional<pl::config::ConfigFile<ModConfig>> mConfigFile;
     chestflow::VersionProfile mProfile;

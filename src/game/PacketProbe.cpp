@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "util/FileLogger.h"
+#include "game/SdkBindings.h"
 
 namespace chestflow::probe {
 namespace {
@@ -30,7 +31,8 @@ struct ProbeState {
     const char *name = "";
     std::atomic<uintptr_t> address{0};
     void *original = nullptr;
-    pl::memory::HookHandle hook;
+        pl::memory::FuncPtr detour = nullptr;
+    bool installed = false;
     std::mutex mutex;
     CapturedRequest captured;
     std::filesystem::path dumpPath;
@@ -363,7 +365,7 @@ uintptr_t resolveTarget(ProbeState &state, std::string_view signature, uintptr_t
                         std::string_view moduleName) {
     uintptr_t address = 0;
     if (!signature.empty()) {
-        address = pl::memory::resolveSignature(signature, moduleName);
+        address = sdk::resolveSignature(signature, moduleName);
         if (address != 0) {
             state.address = address;
             log().info("{} probe resolved by signature: {}", state.name,
@@ -388,7 +390,7 @@ uintptr_t resolveTarget(ProbeState &state, std::string_view signature, uintptr_t
 bool install(ProbeState &state, std::string_view signature, uintptr_t rva,
              std::string_view moduleName, pl::memory::FuncPtr detour,
              const std::filesystem::path &dumpPath) {
-    if (state.hook.installed()) {
+    if (state.installed) {
         return true;
     }
 
@@ -400,13 +402,17 @@ bool install(ProbeState &state, std::string_view signature, uintptr_t rva,
     }
 
     state.original = nullptr;
-    state.hook = pl::memory::HookHandle(reinterpret_cast<pl::memory::FuncPtr>(address), detour,
-                                        reinterpret_cast<pl::memory::FuncPtr *>(&state.original),
-                                        pl::memory::HookPriority::Highest);
-    if (!state.hook.installed()) {
-        log().warn("{} probe failed to hook {}", state.name, reinterpret_cast<const void *>(address));
+    state.detour = detour;
+    const int status = sdk::hook(reinterpret_cast<pl::memory::FuncPtr>(address), detour,
+                                 reinterpret_cast<pl::memory::FuncPtr *>(&state.original),
+                                 pl::memory::HookPriority::Highest);
+    if (status != 0) {
+        state.detour = nullptr;
+        log().warn("{} probe: pl::memory::hook is unavailable ({}) at {}", state.name, status,
+                   reinterpret_cast<const void *>(address));
         return false;
     }
+    state.installed = true;
 
     log().info("{} probe installed at {}; dump -> {}", state.name,
                reinterpret_cast<const void *>(address),
@@ -415,8 +421,10 @@ bool install(ProbeState &state, std::string_view signature, uintptr_t rva,
 }
 
 void uninstall(ProbeState &state, std::mutex &mutex) {
-    if (state.hook.installed()) {
-        state.hook.reset();
+    if (state.installed) {
+        sdk::unhook(reinterpret_cast<pl::memory::FuncPtr>(state.address.load()), state.detour);
+        state.installed = false;
+        state.detour = nullptr;
         log().info("{} probe removed", state.name);
     }
     state.original = nullptr;
@@ -499,11 +507,11 @@ void removeAll() {
     removeAddRequestActionProbe();
 }
 
-bool sendProbeInstalled() { return gSend.hook.installed(); }
+bool sendProbeInstalled() { return gSend.installed; }
 
-bool responseProbeInstalled() { return gResponse.hook.installed(); }
+bool responseProbeInstalled() { return gResponse.installed; }
 
-bool addRequestActionProbeInstalled() { return gAddRequestAction.hook.installed(); }
+bool addRequestActionProbeInstalled() { return gAddRequestAction.installed; }
 
 CapturedRequest lastRequest() {
     std::lock_guard<std::mutex> lock(captureMutex());

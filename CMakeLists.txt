@@ -136,6 +136,7 @@ add_library(${MOD_LIBRARY_NAME} SHARED
     src/mod/MyMod.cpp
     src/core/ChestflowCore.cpp
     src/game/PacketProbe.cpp
+    src/game/SdkBindings.cpp
     src/game/VersionProfile.cpp
 )
 
@@ -148,6 +149,12 @@ target_include_directories(${MOD_LIBRARY_NAME}
         src
         "${LEVI_PRELOADER_INCLUDE_DIR}"
 )
+
+# The launcher's libpreloader.so exports the public API (hook, resolveSignature,
+# modmenu registration) but not pl::mod::NativeMod::current(). pl/Config.hpp
+# reaches for it through the runtime helpers, so the mod resolves its own paths
+# instead; this define drops those two call sites.
+target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE PL_CONFIG_NO_RUNTIME)
 
 target_compile_options(${MOD_LIBRARY_NAME}
     PRIVATE
