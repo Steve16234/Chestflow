@@ -173,6 +173,19 @@ if(TARGET preloader)
 else()
     target_link_options(${MOD_LIBRARY_NAME} PRIVATE
         "-Wl,--unresolved-symbols=ignore-all")
+
+    # Local-only escape hatch: when the preloader is not built from source (no
+    # lunasvg, offline machine) the mod still needs the DT_NEEDED record for
+    # libpreloader.so. Without it the loader cannot resolve the pl::* symbols the
+    # launcher exports, the dlopen fails, and the mod is skipped silently: no
+    # log, no crash. Point this at an empty .so whose SONAME is libpreloader.so;
+    # the pl::* symbols themselves stay unresolved on purpose.
+    set(LEVI_PRELOADER_STUB "" CACHE FILEPATH
+        "Optional empty libpreloader.so, used only to emit the DT_NEEDED entry")
+    if(LEVI_PRELOADER_STUB)
+        target_link_options(${MOD_LIBRARY_NAME} PRIVATE "-Wl,--no-as-needed")
+        target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE "${LEVI_PRELOADER_STUB}")
+    endif()
 endif()
 
 if(NOT CMAKE_STRIP)
