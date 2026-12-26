@@ -68,7 +68,7 @@ std::filesystem::path resolveModRoot() {
 // move anything the player did not ask for.
 chestflow::core::Json defaultRulesJson() {
     chestflow::core::Json rules = chestflow::core::Json::object();
-    rules["strategy"] = "merge_into_current";
+    rules["strategy"] = "collect_shared";
     rules["source_mode"] = "all_nearby";
     rules["destination_mode"] = "current_only";
     rules["include_current_container"] = true;
@@ -512,7 +512,7 @@ void ClangeMeMod::runSort() {
         if (!mGameBridge->executeMove(move, error)) {
             modLog().warn("Move failed {}:{} -> {}:{}: {}", move.fromContainerId, move.fromSlot,
                           move.toContainerId, move.toSlot, error);
-            continue;
+            break; // Later operations depend on the simulated inventory.
         }
         ++succeeded;
     }

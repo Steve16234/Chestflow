@@ -29,6 +29,7 @@ namespace chestflow::core {
 using Json = nlohmann::ordered_json;
 
 enum class Strategy {
+    CollectShared,
     MergeIntoCurrent,
     BalanceByKey,
     DistributeByKey,
@@ -99,6 +100,7 @@ struct Move {
     int toSlot = -1;
     int count = 0;
     std::string reason;
+    bool swapSlots = false; // Exchange both complete stacks atomically.
 };
 
 struct Plan {
@@ -182,6 +184,7 @@ inline bool globMatch(std::string_view text, std::string_view pattern) {
 
 inline std::optional<Strategy> strategyFrom(std::string_view value) {
     const auto key = lower(std::string(value));
+    if (key == "collect_shared") return Strategy::CollectShared;
     if (key == "merge_into_current") return Strategy::MergeIntoCurrent;
     if (key == "balance_by_key") return Strategy::BalanceByKey;
     if (key == "distribute_by_key") return Strategy::DistributeByKey;
@@ -213,6 +216,7 @@ inline std::string sortKeyName(SortKey value) {
 
 inline std::string strategyName(Strategy value) {
     switch (value) {
+    case Strategy::CollectShared: return "collect_shared";
     case Strategy::MergeIntoCurrent: return "merge_into_current";
     case Strategy::BalanceByKey: return "balance_by_key";
     case Strategy::DistributeByKey: return "distribute_by_key";
@@ -255,7 +259,7 @@ inline bool isKnownMatchType(std::string_view value) {
 } // namespace detail
 
 inline Json strategyOptionsJson() {
-    return Json::array({"merge_into_current", "balance_by_key", "distribute_by_key"});
+    return Json::array({"collect_shared", "merge_into_current", "balance_by_key", "distribute_by_key"});
 }
 
 inline Json sortKeyOptionsJson() {
@@ -544,6 +548,9 @@ inline int slotCapacity(const ItemStack &slot) {
     return std::max(0, slot.maxStackSize - slot.count);
 }
 
+Plan collectShared(const ContainerSnapshot &current, const std::vector<ContainerSnapshot> &nearby,
+                   const SortSettings &settings);
+
 inline Plan buildPlan(const ContainerSnapshot &current,
                       const std::vector<ContainerSnapshot> &nearby,
                       const SortSettings &settings) {
@@ -552,6 +559,8 @@ inline Plan buildPlan(const ContainerSnapshot &current,
         plan.warnings.push_back("Current container is filtered out.");
         return plan;
     }
+
+    if (settings.strategy == Strategy::CollectShared) return collectShared(current, nearby, settings);
 
     struct Entry {
         const ContainerSnapshot *container;

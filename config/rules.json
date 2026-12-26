@@ -1,5 +1,5 @@
 {
-    "strategy": "merge_into_current",
+    "strategy": "collect_shared",
     "source_mode": "all_nearby",
     "destination_mode": "current_only",
     "radius": 6.0,

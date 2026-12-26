@@ -421,7 +421,39 @@ void testRulesFileRoundTrip() {
 
 } // namespace
 
+void testCollectShared() {
+    auto settings = settingsFromJson(Json{{"strategy", "collect_shared"}});
+    auto target = makeContainer("open", {makeItem("z", 60, 0), makeItem("", 0, 1)}, "chest", true);
+    auto a = makeContainer("a", {makeItem("a", 3, 0), makeItem("unique", 2, 1)});
+    auto b = makeContainer("b", {makeItem("a", 4, 0), makeItem("z", 8, 1)});
+    CHECK(buildPlan(target, {a, a}, settings).moves.empty());
+    b.dimensionId = "nether";
+    CHECK(buildPlan(target, {a, b}, settings).moves.empty());
+    b.dimensionId.clear();
+    auto plan = buildPlan(target, {a, b}, settings);
+    CHECK_EQ(plan.moves.size(), size_t{4});
+    CHECK_EQ(plan.moves.at(0).toSlot, 1);
+    CHECK_EQ(plan.moves.at(1).toSlot, 1);
+    CHECK_EQ(plan.moves.at(2).count, 4);
+    CHECK(plan.moves.back().swapSlots);
+    CHECK_EQ(plan.moves.back().count, 7);
+    CHECK_EQ(plan.warnings.size(), size_t{1});
+    a.items[0].nbtHash = "custom";
+    plan = buildPlan(target, {a, b}, settings);
+    CHECK_EQ(plan.warnings.size(), size_t{2});
+    CHECK_EQ(plan.moves.back().count, 4);
+    settings.maxMoves = 1;
+    CHECK_EQ(buildPlan(target, {a, b}, settings).moves.size(), size_t{1});
+    settings.maxMoves = 20;
+    target.items = {makeItem("z", 12, 0), makeItem("z", 8, 1)};
+    for (auto &s : target.items) s.maxStackSize = 16;
+    plan = buildPlan(target, {}, settings);
+    CHECK_EQ(plan.moves.size(), size_t{1});
+    CHECK_EQ(plan.moves.front().count, 4);
+}
+
 int main() {
+    testCollectShared();
     testDefaults();
     testRoundTrip();
     testGlobAndRegex();
