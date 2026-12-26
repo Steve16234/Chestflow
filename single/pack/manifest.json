@@ -1,0 +1,15 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Chestflow 单箱整理",
+    "description": "空手潜行点普通箱子整理，正常点击打开。仅处理 27 格箱子。",
+    "uuid": "c81ba428-bdde-45af-89a7-a1a0c5bc99d0",
+    "version": [0, 2, 8],
+    "min_engine_version": [1, 21, 100]
+  },
+  "modules": [
+    {"type":"data","uuid":"58b89715-6292-44aa-b302-7ec7e8d1820d","version":[0,2,8]},
+    {"type":"script","language":"javascript","entry":"scripts/main.js","uuid":"674410a4-1b90-4c21-8de5-e162fd359a0d","version":[0,2,8]}
+  ],
+  "dependencies": [{"module_name":"@minecraft/server","version":"2.0.0"}]
+}
